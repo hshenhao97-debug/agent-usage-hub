@@ -136,10 +136,9 @@ flowchart LR
 
 ## Antigravity MCP 插件与 Hanako 伴生 App
 
-先安装可选的 Python MCP SDK，再执行一键部署，将侧边栏 / 辅助栏 MCP App 与 `usage-hub` 技能安装到本地：
+执行一键部署，将侧边栏 / 辅助栏 MCP App 与 `usage-hub` 技能安装到本地（`requirements.txt` 已包含 `mcp<2` 依赖）：
 
 ```bash
-pip install mcp
 python antigravity-plugin/deploy_antigravity_plugin.py
 ```
 

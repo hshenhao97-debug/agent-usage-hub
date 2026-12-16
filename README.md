@@ -138,10 +138,9 @@ Set `server.access_token` whenever you expose the dashboard beyond loopback (tun
 
 ## Antigravity MCP plugin & Hanako companion App
 
-Install the optional Python MCP SDK first, then deploy the Antigravity sidebar / aux-pane plugin and `usage-hub` skill:
+Deploy the Antigravity sidebar / aux-pane plugin and `usage-hub` skill (the `mcp<2` SDK is included in `requirements.txt`):
 
 ```bash
-pip install mcp
 python antigravity-plugin/deploy_antigravity_plugin.py
 ```
 

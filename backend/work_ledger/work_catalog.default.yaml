@@ -1,0 +1,22 @@
+# Runtime catalogs use the same schema. Paths and entities are regular expressions.
+work_items:
+  - work_id: general-engineering
+    name: Engineering
+    path_patterns: ['(?:^|[/\\])(?:src|tests)(?:[/\\]|$)']
+    content_patterns: ['\b(?:refactor|unit tests?|debugging)\b', '重构|单元测试']
+  - work_id: research-analysis
+    name: Research and analysis
+    content_patterns: ['\b(?:literature review|research analysis)\b', '文献综述|研究分析']
+  - work_id: docs-writing
+    name: Documentation
+    path_patterns: ['(?:^|[/\\])docs(?:[/\\]|$)']
+    content_patterns: ['\b(?:documentation|user guide)\b', '编写文档|使用手册']
+  - work_id: ops-automation
+    name: Operations
+    content_patterns: ['\b(?:deployment|scheduled job)\b', '自动部署|定时作业']
+  - work_id: system-heartbeat
+    name: System heartbeat
+  - work_id: unclassified-pool
+    name: Unclassified
+pin_rules: []
+off_ledger_subscriptions: []

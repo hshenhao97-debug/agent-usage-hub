@@ -1,0 +1,12 @@
+{
+  "name": "agent-usage-hub",
+  "displayName": "Agent 用量看板",
+  "description": "多 Agent 实时用量与成本看板：在侧边栏和辅助面板实时查看 Codex、Antigravity、Kimi、Hanako、Claude 的任务状态、Token 消耗、剩余额度与订阅/API 杠杆。",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开多 Agent 用量看板",
+    "查一下今日各 Agent 的 Token 消耗和剩余额度",
+    "对比近 30 天订阅固定支出和 API 实付的杠杆倍数"
+  ]
+}

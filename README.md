@@ -1,0 +1,217 @@
+# Agent Usage Hub
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
+[![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
+[![Local-First](https://img.shields.io/badge/Mode-Local--First%20%C2%B7%20Read--Only-0f766e.svg)](#security-model)
+
+**[中文文档](README_CN.md)** · **[Pricing Reference](PRICING.md)** · **[Security](SECURITY.md)** · **[Changelog](CHANGELOG.md)**
+
+A local-first, read-only usage and cost dashboard for multi-agent coding workflows.
+
+Agent Usage Hub observes the local session logs of **Codex**, **Antigravity**, **Claude Code**, **Kimi (Work / Code)**, and **Hanako / OpenHanako**, turning them into a real-time dashboard: five-bucket token accounting, task & project attribution, subscription-vs-API cost leverage, quota waterlines with evidence arbitration, and a conservation-checked work ledger.
+
+> **Privacy by architecture:** All ingestion and analytics stay on your machine. The hub never proxies or intercepts upstream API traffic, never scrapes browser cookies, and never uploads your logs.
+>
+> **UI language note:** The built-in web UI is currently in Simplified Chinese; English / i18n contributions are very welcome via pull requests!
+
+![Agent Usage Hub Overview (synthetic demo data)](docs/images/overview.png)
+*All screenshots in this repository are captured from the built-in `--demo` synthetic dataset. No real personal logs appear anywhere.*
+
+---
+
+## Try it in 60 seconds (zero risk to your real logs)
+
+Requirements: **Python 3.12+** and **Node.js 22+** (to build the frontend once).
+
+```bash
+# 1. Install backend dependencies
+pip install -r requirements.txt
+
+# 2. Build the frontend once (outputs frontend/dist, served by FastAPI)
+cd frontend
+npm ci
+npm run build
+cd ..
+
+# 3a. Explore immediately with isolated synthetic demo data (never touches ~/.agent-usage-hub or real logs)
+python -m backend.app --demo
+
+# 3b. Or start the real local hub (reads your local agent logs read-only -> http://127.0.0.1:8787/)
+python -m backend.app
+```
+
+- On Windows, after building the frontend once, you can double-click `start_hub.cmd`, or register a silent logon auto-start with `powershell -ExecutionPolicy Bypass -File .\install_autostart.ps1` (`-Uninstall` removes it).
+- The first real run creates `~/.agent-usage-hub/` automatically. Set `AGENT_USAGE_HUB_DATA_DIR` to relocate it (keep it outside cloud-sync directories to avoid SQLite file-lock conflicts).
+- If you start the backend before building `frontend/dist`, opening `http://127.0.0.1:8787/` in a browser shows a build-instruction page rather than an error.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph SRC["Local agent logs (read-only)"]
+        CX["Codex<br/>~/.codex"]
+        AG["Antigravity<br/>~/.gemini/antigravity"]
+        CL["Claude Code<br/>~/.claude"]
+        KM["Kimi Work / Code"]
+        HK["Hanako / OpenHanako<br/>~/.hanako"]
+    end
+
+    subgraph HUB["Agent Usage Hub · 127.0.0.1:8787"]
+        AD["Adapters<br/>incremental cursors · dedup · debounce"]
+        DB[("usage_hub.sqlite<br/>WAL + materialized rollups")]
+        WL[("work_ledger.sqlite<br/>single-writer sidecar")]
+        BK["Billing kernel<br/>integer micro-USD · FEFO credits"]
+        QE["Quota evidence arbitration<br/>4-tier confidence"]
+        API["FastAPI<br/>REST + SSE"]
+    end
+
+    UI["React dashboard<br/>frontend/dist"]
+    MCP["Antigravity MCP plugin<br/>Hanako companion App"]
+    EXT["Custom agents<br/>POST /api/v1/ingest/batch"]
+
+    SRC --> AD --> DB
+    DB --> WL
+    DB --> BK
+    DB --> QE
+    BK --> API
+    QE --> API
+    WL --> API
+    API --> UI
+    API --> MCP
+    EXT --> API
+```
+
+## Agent support matrix
+
+| Agent | Local read path | Dedup / debounce | Quota probing |
+|---|---|---|---|
+| **Codex** | `~/.codex/sessions/**/*.jsonl` (+ `archived_sessions`), `state_5.sqlite`, `.codex-global-state.json` | EOF-aware incremental cursors; `response_id` / ordinal dedup; fork-inheritance deduction for rolled threads | Embedded `rate_limits` snapshots (`embedded_log`) with reset countdowns; retired windows stale > 7 days are ignored |
+| **Antigravity** | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`, `conversation_summaries.db`, annotations | Deterministic content fingerprints + fork-ancestor chains; independent subagents strictly protected | Official `agy usage --json` CLI poll (90 s): `7d_gemini`, `5h_rolling`, `7d_claude` |
+| **Claude Code** | `~/.claude/projects/**/*.jsonl` | `requestId` streaming dedup; subagent log folding; cross-platform project-dir decoding | Honest local estimate (rolling 5 h / 7 d spend) |
+| **Kimi Work / Code** | Kimi Work `daimon` *(Kimi Desktop's storage directory name)* `sessions/`; `~/.kimi-code/sessions/**/wire.jsonl` | `usage.record` dedup; depth-bounded scandir; `state.json` session-ID mapping | Kimi Code OAuth → API `remaining`; automatic fallback to a long-lived API key on HTTP 401 |
+| **Hanako / OpenHanako** | `~/.hanako/usage-ledger.sqlite`, `session-manifest.db`, `task-runtime.sqlite`, live JSONL | `entry_order` / `requestId` dedup; SQLite + WAL signature skip | Provider balance APIs (Moonshot / DeepSeek) via local keys; budget estimates for the rest |
+| **Custom agents** | `POST /api/v1/ingest/batch` (Push Ingest) | Caller-supplied stable `event_id` | Caller-reported snapshots under a restricted schema |
+
+## Core capabilities (v2.0.3)
+
+- **Five-bucket token accounting** — uncached input, cache read, cache write, output, and reasoning tokens per event, task, model, project, and day; cache savings and context-bloat curves included.
+- **Four-tier quota confidence & evidence arbitration** — every window is labeled `official`, `cli_calibrated`, `local_estimate`, or `unknown`. Reset-first arbitration distinguishes fixed-window resets from clock skew (`pending_reset`), rolling release, same-period drops (`suspect`), and cross-source conflicts > 25 pp (`contradicted`, retaining the last stable value with an alert); expired snapshots fall back to `unknown`.
+- **Read-only quota advice** — `GET /api/v1/quotas/advice` (Schema 2.0), MCP tool `get_quota_advice`, and CLI `advice`: pricing windows with next flip time, earliest valid FEFO credit expiry, cash-overflow risk, and generic recommendation ranking. Unknown, expired, conflicted, or exhausted (<= 2 %) pools never enter positive recommendations.
+- **WorkLedger L1–L4 with zero-error conservation** — sector → work item → session segment → opt-in redacted turn evidence. All money is integer micro-USD (scale 1,000,000) with deterministic largest-remainder allocation; `conservation_diff_micro == 0` across all four cost views. Overrides are idempotent (`expected_revision`, HTTP 409 on conflict); pin rules persist in the sidecar.
+- **FEFO promo-credit ledger** — multiple subscription grants replayed first-expiring-first-out; each event splits into independent API cash, credit-covered, and subscription-equivalent value.
+- **Nine-dimension health diagnostics** — cache drift, context bloat, runtime overhead, model overkill, loop thrashing, slow latency, quota & sync health, cross-session duplicates, and unpriced-model fallbacks; each finding carries severity and estimated savings.
+- **SQLite WAL consistency guard** — live source reads use `mode=ro` + `query_only=ON` inside `BEGIN`/`ROLLBACK` snapshot transactions; torn JSONL lines never advance cursors; the work ledger runs under a process-level single-writer lease.
+- **Cost provenance & active duration** — `source_reported` / `rate_card` / `mixed_with_fallback` / `fallback_only` exposed per task (source-reported amounts including zero always win); 3-minute idle truncation with global interval union avoids double-counting concurrent parent/child focus time.
+
+## More screenshots (synthetic demo data)
+
+### Quotas, subscription leverage & cost breakdown
+![Quotas & Cost](docs/images/quotas.png)
+
+### Work Ledger (zero-error project cost conservation)
+![Work Ledger](docs/images/work-ledger.png)
+
+### Nine-dimension health diagnostics
+![Diagnostics](docs/images/diagnostics.png)
+
+<details>
+<summary>Mobile portrait responsive view (390×844)</summary>
+
+![Mobile Overview](docs/images/mobile-overview.png)
+
+</details>
+
+## Configuration
+
+| File | Purpose |
+|---|---|
+| [`config.example.yaml`](config.example.yaml) | Annotated template: server, collector, accounts, routing, billing periods, credit grants, renewal forecasts |
+| `config.default.yaml` | Sanitized defaults merged **in memory only**; your existing `config.yaml` / `pricing.yaml` are never rewritten on disk |
+| `~/.agent-usage-hub/config.yaml` | Your live configuration: `server.access_token`, accounts, fees, currencies (`USD` / `CNY` / `AUD`), `billing_periods`, `credit_grants`, `renewal_plan` |
+| [`pricing.default.yaml`](pricing.default.yaml) | Per-million-token rate cards with context tiers, cache rules, and off-peak windows |
+| [`PRICING.md`](PRICING.md) | Public sources and estimation boundaries behind every rate; read this before trusting any cost figure |
+
+Set `server.access_token` whenever you expose the dashboard beyond loopback (tunnel / LAN). The frontend then presents a login gate; CLI and MCP pass the token via `AGENT_USAGE_HUB_TOKEN` or `--token`.
+
+## Antigravity MCP plugin & Hanako companion App
+
+Install the optional Python MCP SDK first, then deploy the Antigravity sidebar / aux-pane plugin and `usage-hub` skill:
+
+```bash
+pip install mcp
+python antigravity-plugin/deploy_antigravity_plugin.py
+```
+
+Exposed MCP tools: `open_usage_dashboard`, `get_usage_summary`, `get_quota_advice`, `ensure_hub_running` — all read-only and honoring the same access token. A standalone companion **Hanako v2 App** ([`hanako-usage-dashboard`](https://github.com/hshenhao97-debug/hanako-usage-dashboard)) can scan local logs completely offline and optionally link up with a running hub over loopback.
+
+## Testing & headless self-checks
+
+Every browser audit script defaults to an **isolated ephemeral server on a random free port**, seeded with synthetic fixtures. No real user logs are read, and nothing touches a hub you may already be running.
+
+```bash
+# Backend test suite (including the OSS privacy hygiene gate)
+python -m pytest -q
+
+# Optional headless Playwright UI & layout geometry audits
+pip install playwright
+python -m playwright install chromium
+
+python tests/ui_audit_playwright.py ./_ui_audit_out              # 5 viewports + auth lock-screen flow
+python tests/ui_work_ledger_playwright.py ./_ui_work_ledger_out  # 4 viewports, WorkLedger drill-down + quota badges
+python tests/ui_quota_sort_playwright.py ./_ui_quota_sort_out    # 6 viewports, mouse/touch/keyboard card sorting
+```
+
+Pass `--url http://127.0.0.1:8787/` to any Playwright script to audit an already-running instance instead.
+
+## Security model
+
+Loopback-only by default (`127.0.0.1:8787`); optional `access_token` with revocable `HttpOnly` session cookies and single-use bootstrap codes; same-origin CSRF enforcement on every write route; restricted external ingest schema; credential-redacted, opt-in L4 evidence. Remote access recipes (Cloudflare Tunnel + Zero Trust, Tailscale) and the full threat model live in [`SECURITY.md`](SECURITY.md).
+
+## Push Ingest protocol
+
+Custom agents can push standard events to `POST /api/v1/ingest/batch` (send `Authorization: Bearer <token>` or `X-Ingest-Token` when `ingest_token` / `access_token` is configured):
+
+```json
+{
+  "tasks": [{
+    "task_id": "custom:job_001",
+    "agent_id": "my-agent",
+    "title": "Sample Task",
+    "status": "running",
+    "workspace_path": "/work/project"
+  }],
+  "events": [{
+    "event_id": "custom:req_001",
+    "agent_id": "my-agent",
+    "task_id": "custom:job_001",
+    "provider": "openai",
+    "model_raw": "gpt-6.2-sol",
+    "input_uncached": 4200,
+    "cache_read": 18000,
+    "output_total": 850,
+    "duration_ms": 3200,
+    "duration_quality": "exact",
+    "occurred_at": "2026-12-01T13:00:00Z"
+  }]
+}
+```
+
+External batches cannot write internal collector cursors or spoof official (`exact_api` / `embedded_log`) quota snapshots — the restricted schema rejects them with HTTP 422.
+
+## Repository layout
+
+```text
+backend/            FastAPI app, adapters, aggregator, billing kernel, diagnostics, WorkLedger, demo_seed
+frontend/           React 18 + Vite + Tailwind + ECharts dashboard (built to frontend/dist)
+antigravity-plugin/ MCP App, MCP server, usage-hub CLI skill, deploy script
+tests/              pytest suite + headless Playwright audits (synthetic fixtures)
+config.example.yaml Annotated configuration template
+pricing.default.yaml Default rate cards · PRICING.md sources & boundaries
+```
+
+## Contributing & license
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the development loop, pricing-rate submission rules, and the privacy hygiene gate. Released under the [MIT License](LICENSE).

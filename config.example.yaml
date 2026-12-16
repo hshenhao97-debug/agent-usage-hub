@@ -1,0 +1,249 @@
+# Agent Usage Hub — Example Configuration Template
+# Copy or customize at ~/.agent-usage-hub/config.yaml (never commit personal tokens or billing IDs).
+
+server:
+  host: "127.0.0.1"
+  port: 8787
+  timezone: "Asia/Shanghai"
+  # Set an access token when exposing via tunnel/LAN; leave empty for passwordless localhost access.
+  access_token: ""
+  # Optional bearer token for POST /api/v1/ingest/batch from external agents.
+  ingest_token: ""
+
+collector:
+  # Real-time incremental log scan interval (seconds)
+  poll_interval_seconds: 1.5
+  # Quota / balance API polling interval (seconds)
+  quota_poll_interval_seconds: 90
+  # Days to scan on initial startup
+  backfill_days: 30
+  # Idle timeout before marking a running task idle (seconds)
+  idle_timeout_seconds: 300
+  # Read-only lookup of local provider keys (env vars or local agent config files) for balance polling only
+  read_local_provider_keys_for_balance: true
+  # Optional Codex historical backfill from state_5.sqlite into isolated historical_backfills table
+  codex_state_backfill_enabled: false
+
+# Accounts & routing rules (config-driven; remove unused entries or adjust fees/currencies freely)
+accounts:
+  - account_id: "codex-pro"
+    platform: "openai"
+    display_name: "Codex Subscription"
+    console_url: "https://chatgpt.com/codex/settings/usage"
+    plan_type: "subscription"
+    billing_mode: "window_percent"
+    currency: "USD"
+    linked_agents: ["codex"]
+    routing:
+      agents: ["codex"]
+      providers: ["openai-codex", "openai"]
+    quota_source: "codex_embedded"
+    monthly_fee: 0.0
+    fee_currency: "USD"
+    fee_configured: false
+    active_from: null
+    active_to: null
+    subscription_status: "active"
+    billing_note: ""
+    # Optional historical billing segments & downgrade forecast example:
+    # billing_periods:
+    #   - label: "Monthly Pro"
+    #     start: "2026-01-01"
+    #     end: null
+    #     monthly_fee: 200.0
+    #     currency: "USD"
+    # renewal_plan:
+    #   target_label: "Switch to Plus ($20/mo)"
+    #   target_monthly_fee: 20.0
+    #   target_currency: "USD"
+    #   switch_date: "2026-12-31"
+
+  - account_id: "antigravity-plan"
+    platform: "google"
+    display_name: "Antigravity Plan"
+    console_url: "https://one.google.com/settings"
+    plan_type: "subscription"
+    billing_mode: "window_percent"
+    currency: "USD"
+    linked_agents: ["antigravity"]
+    routing:
+      agents: ["antigravity"]
+    quota_source: "antigravity_waterline"
+    monthly_fee: 0.0
+    fee_currency: "USD"
+    fee_configured: false
+    active_from: null
+    active_to: null
+    subscription_status: "active"
+    billing_note: ""
+
+  - account_id: "kimi-code-sub"
+    platform: "moonshot"
+    display_name: "Kimi Code Subscription"
+    console_url: "https://www.kimi.com/code"
+    plan_type: "subscription"
+    billing_mode: "window_percent"
+    currency: "CNY"
+    linked_agents: ["kimi-work", "kimi-code"]
+    routing:
+      agents: ["kimi-work", "kimi-code"]
+      providers: ["kimi-coding", "kimi-code"]
+    quota_source: "kimi_code_api"
+    monthly_fee: 0.0
+    fee_currency: "CNY"
+    fee_configured: false
+    active_from: null
+    active_to: null
+    subscription_status: "active"
+    billing_note: ""
+
+  - account_id: "dashscope-token-plan"
+    platform: "alibaba"
+    display_name: "Alibaba Bailian Token Plan"
+    console_url: "https://bailian.console.aliyun.com/"
+    plan_type: "subscription"
+    billing_mode: "budget_estimate"
+    currency: "CNY"
+    monthly_budget: 800.0
+    linked_agents: ["hanako"]
+    routing:
+      providers: ["dashscope-coding", "dashscope-token-plan"]
+    quota_source: "budget_estimate"
+    monthly_fee: 0.0
+    fee_currency: "CNY"
+    fee_configured: false
+    active_from: null
+    active_to: null
+    subscription_status: "active"
+    billing_note: ""
+
+  - account_id: "claude-sub"
+    platform: "anthropic"
+    display_name: "Claude Code Subscription"
+    console_url: "https://claude.ai/settings/billing"
+    plan_type: "subscription"
+    billing_mode: "window_percent"
+    currency: "USD"
+    linked_agents: ["claude"]
+    routing:
+      agents: ["claude"]
+    quota_source: "local_estimate"
+    monthly_fee: 0.0
+    fee_currency: "USD"
+    fee_configured: false
+    active_from: null
+    active_to: null
+    subscription_status: "active"
+    billing_note: ""
+
+  - account_id: "moonshot-api"
+    platform: "moonshot"
+    display_name: "Moonshot Open Platform API"
+    console_url: "https://platform.moonshot.cn/"
+    plan_type: "payg"
+    billing_mode: "balance"
+    currency: "CNY"
+    linked_agents: ["hanako"]
+    routing:
+      providers: ["moonshot"]
+    quota_source: "moonshot_balance"
+
+  - account_id: "deepseek-api"
+    platform: "deepseek"
+    display_name: "DeepSeek API"
+    console_url: "https://platform.deepseek.com/usage"
+    plan_type: "payg"
+    billing_mode: "balance"
+    currency: "CNY"
+    linked_agents: ["hanako"]
+    routing:
+      providers: ["deepseek"]
+    quota_source: "deepseek_balance"
+
+  - account_id: "gemini-api"
+    platform: "google"
+    display_name: "Gemini API"
+    console_url: "https://aistudio.google.com/app/usage"
+    plan_type: "payg"
+    billing_mode: "budget_estimate"
+    currency: "USD"
+    monthly_budget: 100.0
+    linked_agents: ["hanako"]
+    routing:
+      providers: ["gemini", "google"]
+    quota_source: "budget_estimate"
+
+  - account_id: "openai-api"
+    platform: "openai"
+    display_name: "OpenAI API"
+    console_url: "https://platform.openai.com/settings/organization/billing/overview"
+    plan_type: "payg"
+    billing_mode: "budget_estimate"
+    currency: "USD"
+    monthly_budget: 50.0
+    linked_agents: ["hanako"]
+    routing:
+      providers: ["openai"]
+    quota_source: "budget_estimate"
+    # Optional promo-credit grants linked to a subscription:
+    # billing_mode: "promo_credit"
+    # quota_source: "promo_credit"
+    # credit_grants:
+    #   - grant_id: "promo-1"
+    #     label: "Promotional API Credit"
+    #     amount_usd: 50.0
+    #     start: "2026-01-01"
+    #     end: "2026-12-31"
+    #     source_subscription: "codex-pro"
+
+  - account_id: "anthropic-api"
+    platform: "anthropic"
+    display_name: "Anthropic API"
+    console_url: "https://console.anthropic.com/settings/billing"
+    plan_type: "payg"
+    billing_mode: "budget_estimate"
+    currency: "USD"
+    monthly_budget: 50.0
+    linked_agents: ["hanako"]
+    routing:
+      providers: ["anthropic"]
+    quota_source: "budget_estimate"
+
+  - account_id: "dashscope-api"
+    platform: "alibaba"
+    display_name: "Alibaba Bailian DashScope API"
+    console_url: "https://bailian.console.aliyun.com/"
+    plan_type: "payg"
+    billing_mode: "budget_estimate"
+    currency: "CNY"
+    monthly_budget: 200.0
+    linked_agents: ["hanako"]
+    routing:
+      providers: ["dashscope", "alibaba"]
+    quota_source: "budget_estimate"
+
+  - account_id: "xai-api"
+    platform: "xai"
+    display_name: "xAI Grok API"
+    console_url: "https://console.x.ai/"
+    plan_type: "payg"
+    billing_mode: "budget_estimate"
+    currency: "USD"
+    monthly_budget: 30.0
+    linked_agents: ["hanako"]
+    routing:
+      providers: ["xai", "xai-oauth"]
+    quota_source: "budget_estimate"
+
+  - account_id: "minimax-api"
+    platform: "minimax"
+    display_name: "MiniMax Open Platform API"
+    console_url: "https://platform.minimaxi.com/"
+    plan_type: "payg"
+    billing_mode: "budget_estimate"
+    currency: "CNY"
+    monthly_budget: 200.0
+    linked_agents: ["hanako"]
+    routing:
+      providers: ["minimax", "minimax-cn"]
+    quota_source: "budget_estimate"

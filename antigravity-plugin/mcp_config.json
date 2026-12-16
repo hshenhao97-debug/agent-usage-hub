@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "agent_usage_hub": {
+      "command": "python",
+      "args": ["${PLUGIN_ROOT}/bin/server.py"],
+      "env": {
+        "AGENT_USAGE_HUB_URL": "http://127.0.0.1:8787"
+      }
+    }
+  }
+}

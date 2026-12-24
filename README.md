@@ -95,9 +95,10 @@ flowchart LR
 | **Hanako / OpenHanako** | `~/.hanako/usage-ledger.sqlite`, `session-manifest.db`, `task-runtime.sqlite`, live JSONL | `entry_order` / `requestId` dedup; SQLite + WAL signature skip | Provider balance APIs (Moonshot / DeepSeek) via local keys; official Alibaba Bailian Token Plan CLI (`bl usage token-plan --output json`); budget estimates for the rest |
 | **Custom agents** | `POST /api/v1/ingest/batch` (Push Ingest) | Caller-supplied stable `event_id` | Caller-reported snapshots under a restricted schema |
 
-## Core capabilities (v2.2.0)
+## Core capabilities (v2.2.1)
 
 - **Native bilingual dashboard (English / 简体中文)** — full-stack UI localization across all 8 views, modals, drawers, ECharts charts, tooltips, quota status notes, WorkLedger labels, and nine-dimension diagnostic findings. Auto-detects browser language, supports `?lang=en|zh` deep links, and switches instantaneously via the top-bar toggle.
+- **High-volume, IME-safe smart search** — pre-compiled CJK/English fuzzy matching with bounded task-document caching, immutable per-run WorkLedger search indexes, scoped SQL credit/activity lookups, CJK IME composition guards, debounced auto-search (`Enter` / explicit Search button for instant queries), in-flight `AbortController` cancellation, 30 s SSE refetch throttling during active search, and paginated Task Bundle tables (100 rows by default while keeping KPIs and charts 100 % exact).
 
 - **Flexible task bundling & cross-day accounting** — group scattered cross-day / multi-agent sessions into reusable **Task Bundles** by combining manual cross-search task selections with unified search rules (`AND` across spaces, `OR` via `|` / `,` / `;`, spanning title, task ID, project name, workspace path, and models used within the selected window). Bundles expand subagents to arbitrary depth, fold onto the highest selected ancestor, enforce exclusion precedence, clip events to the nearest active time window, count each event strictly once, and expose `selection_scope`, `match_source`, `match_evidence`, and `children` (with non-destructive preview clears for saved bundles).
 - **Five-bucket token accounting** — uncached input, cache read, cache write, output, and reasoning tokens per event, task, model, project, and day; cache savings and context-bloat curves included.

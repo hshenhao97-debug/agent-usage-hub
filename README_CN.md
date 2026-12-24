@@ -95,9 +95,10 @@ flowchart LR
 | **Hanako / OpenHanako** | `~/.hanako/usage-ledger.sqlite`、`session-manifest.db`、`task-runtime.sqlite`、实时 JSONL | `entry_order` / `requestId` 去重；SQLite + WAL 签名跳过 | 本地密钥读取供应商余额 API（Moonshot / DeepSeek）；阿里云百炼 Token Plan 官方 CLI（`bl usage token-plan --output json`）；其余按预算估算 |
 | **自定义 Agent** | `POST /api/v1/ingest/batch`（Push Ingest） | 调用方提供稳定 `event_id` | 受限 Schema 下的调用方自报快照 |
 
-## v2.2.0 核心能力
+## v2.2.1 核心能力
 
 - **原生中英双语功能界面（English / 简体中文）**：覆盖全部 8 大页签、弹窗抽屉、ECharts 图表、灵活打包、工作台账与九维健康诊断建议；按浏览器语言自动识别并支持顶栏 `EN / 中` 瞬时切换与 `?lang=en|zh` 直达，配套自动化零漏译门禁。
+- **大数据量流畅智能搜索与输入法保护**：预编译中英模糊匹配引擎配合任务文档缓存、工作台账按 `run_id` 不可变段索引及命中任务集定向 SQL 查询；前端统一接入输入法组合态（IME）保护、650ms 防抖、回车/按钮直搜、在途请求自动取消、搜索期 SSE 30 秒节流与专题包明细默认 100 行分页（顶部汇总与图表仍全量精确核算）。
 
 - **专题任务包（灵活打包）与跨天用量统计**：支持把分散在多天、多 Agent 窗口里的相关任务自由组装成可复用的「专题任务包」——跨搜索手工勾选记忆篮与统一检索规则取并集，支持任意深度子任务展开、排除项优先、按任务级时间窗精确裁剪、零重复计费与可解释命中证据（详见下方口径说明）。
 - **五维 Token 拆解**：未缓存输入 / 缓存读取 / 缓存写入 / 输出 / 推理，逐事件、任务、模型、项目、按日汇总，含缓存节省与上下文膨胀曲线。

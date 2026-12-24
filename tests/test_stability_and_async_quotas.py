@@ -508,13 +508,15 @@ def test_db_busy_timeout_and_read_conn_recovery(tmp_path: Path, monkeypatch):
 
 
 def test_run_hub_silent_logs_startup_crash(tmp_path: Path, monkeypatch):
+    import importlib.machinery
     import importlib.util
     import backend.app as app_mod
 
     log_dir = tmp_path / "silent_logs"
     monkeypatch.setenv("AGENT_USAGE_HUB_LOG_DIR", str(log_dir))
     script_path = Path(__file__).resolve().parent.parent / "run_hub_silent.pyw"
-    spec = importlib.util.spec_from_file_location("run_hub_silent_under_test", script_path)
+    loader = importlib.machinery.SourceFileLoader("run_hub_silent_under_test", str(script_path))
+    spec = importlib.util.spec_from_file_location("run_hub_silent_under_test", script_path, loader=loader)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

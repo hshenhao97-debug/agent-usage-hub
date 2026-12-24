@@ -15,6 +15,9 @@ Runtime SQLite databases and user configuration overrides live outside the repos
 - **IME-safe search hook, request cancellation, SSE throttling & bundle pagination (`frontend/src/utils/useSmartSearch.ts`, `api.ts`, `TasksView.tsx`, `TaskBundleModal.tsx`, `WorkLedgerView.tsx`, `ProjectsView.tsx`)**:
   - Introduced `useSmartSearch` across Tasks, Work Ledger, Task Bundle keyword rules, and Projects: blocks requests mid-IME composition (`compositionstart`/`compositionend`/`isComposing`), skips single-ASCII and pinyin-apostrophe fragments during auto-debounce (`650ms` default / `220ms` clear), and supports instant execution via `Enter` or an explicit Search / Apply button.
   - Added `AbortSignal` support to `apiPost` so superseded bundle analyses cancel cleanly in flight, throttled SSE `refreshSeq` refetches to `>= 30s` while an active search filter is applied, and paginated `TaskBundleModal` task rows (first 100 rows by default with `+100` / `Show All`, keeping top KPIs and charts exact over 100% of matched tasks).
+- **Overview-consistent prorated subscription cash in Task Bundles (`backend/aggregator.py`, `frontend/src/components/TaskBundleModal.tsx`, `TasksView.tsx`, `types.ts`)**:
+  - Added `_compute_monthly_sub_alloc_rates()` using the same monthly per-account fixed subscription fee allocation rule as Overview and WorkLedger (weighted by monthly usage and subscription-backed promo credits), exposing `sub_cash_alloc_usd`, `total_cash_usd`, `sub_roi_multiple`, and `net_savings_usd` across bundle totals, agents, models, daily series, per-task rows, and saved bundle summaries.
+  - Updated `TaskBundleModal` and saved bundle chips to display actual cash spend (`sub_cash_alloc + API cash`) and ROI leverage alongside equivalent API value so subscription shadow value is never mistaken for actual subscription spend.
 
 ## [v2.2.0] - 2026-12-24
 

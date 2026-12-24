@@ -508,13 +508,14 @@ export const TasksView: React.FC<Props> = ({
                     )}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-400 tabular-nums">
-                    <span className="font-semibold text-sky-400">
+                    <span className="font-semibold text-violet-300">
+                      {tr('实付', 'Cash')}{' '}
+                      {fmtCost(b.total_cash_usd ?? (b.api_cash_usd + (b.sub_cash_alloc_usd ?? 0)), currency, fx)}
+                    </span>
+                    <span className="text-sky-400">
                       {tr('等效', 'Equiv.')} {fmtCost(b.total_equiv_usd, currency, fx)}
                     </span>
                     <span>{fmtTokens(b.total_tokens)}</span>
-                    {b.api_cash_usd > 0 && (
-                      <span className="text-amber-400">API {fmtCost(b.api_cash_usd, currency, fx)}</span>
-                    )}
                     {b.credit_covered_usd > 0 && (
                       <span className="text-teal-300">
                         {tr('赠金', 'Credit')} {fmtCost(b.credit_covered_usd, currency, fx)}

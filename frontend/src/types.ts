@@ -863,6 +863,8 @@ export interface TaskBundleSummary {
   api_cash_usd: number;
   credit_covered_usd: number;
   sub_equiv_usd: number;
+  sub_cash_alloc_usd?: number;
+  total_cash_usd?: number;
   total_equiv_usd: number;
   agents: string[];
 }
@@ -909,6 +911,10 @@ export interface TaskBundleAnalyzeResponse {
     api_cash_usd: number;
     credit_covered_usd: number;
     sub_equiv_usd: number;
+    sub_cash_alloc_usd?: number;
+    total_cash_usd?: number;
+    sub_roi_multiple?: number | null;
+    net_savings_usd?: number;
     total_equiv_usd: number;
     conversation_tokens: number;
     overhead_tokens: number;
@@ -928,6 +934,9 @@ export interface TaskBundleAnalyzeResponse {
     api_cash_usd: number;
     credit_covered_usd: number;
     sub_equiv_usd: number;
+    sub_cash_alloc_usd?: number;
+    total_cash_usd?: number;
+    sub_roi_multiple?: number | null;
     total_equiv_usd: number;
   }[];
   by_model: {
@@ -942,6 +951,8 @@ export interface TaskBundleAnalyzeResponse {
     api_cash_usd: number;
     credit_covered_usd: number;
     sub_equiv_usd: number;
+    sub_cash_alloc_usd?: number;
+    total_cash_usd?: number;
     total_equiv_usd: number;
   }[];
   daily_series: {
@@ -951,6 +962,8 @@ export interface TaskBundleAnalyzeResponse {
     api_cash_usd: number;
     credit_covered_usd: number;
     sub_equiv_usd: number;
+    sub_cash_alloc_usd?: number;
+    total_cash_usd?: number;
     total_equiv_usd: number;
   }[];
   tasks: {
@@ -972,6 +985,8 @@ export interface TaskBundleAnalyzeResponse {
     api_cash_usd: number;
     credit_covered_usd: number;
     sub_equiv_usd: number;
+    sub_cash_alloc_usd?: number;
+    total_cash_usd?: number;
     total_equiv_usd: number;
     first_active_at?: string | null;
     last_active_at: string | null;

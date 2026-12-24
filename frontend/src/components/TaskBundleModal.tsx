@@ -317,12 +317,24 @@ export const TaskBundleModal: React.FC<Props> = ({
 
   const handleCopySummary = () => {
     if (!data || !t) return;
+    const subCash = t.sub_cash_alloc_usd ?? 0;
+    const totalCash = t.total_cash_usd ?? (t.api_cash_usd + subCash);
     const kwSuffix = kwSearch.committed.trim()
       ? tr(' | 关键词：{kw}', ' | Keywords: {kw}', { kw: kwSearch.committed.trim() })
       : '';
     const childSuffix =
       t.expanded_child_tasks > 0
         ? tr(' (+{n} 子任务)', ' (+{n} subagents)', { n: t.expanded_child_tasks })
+        : '';
+    const creditNote =
+      t.credit_covered_usd > 0
+        ? tr('（另有赠金抵扣 {credit}）', ' (+ {credit} promo credits)', {
+            credit: fmtCost(t.credit_covered_usd, currency, fx),
+          })
+        : '';
+    const roiNote =
+      t.sub_roi_multiple !== null && t.sub_roi_multiple !== undefined
+        ? tr('（订阅回报 {r}x）', ' ({r}x sub leverage)', { r: t.sub_roi_multiple })
         : '';
     const lines = [
       tr('【任务包核算】{name}', '[Task Bundle] {name}', {
@@ -352,24 +364,45 @@ export const TaskBundleModal: React.FC<Props> = ({
         }
       ),
       tr(
-        '费用：等效总成本 {equiv} = 按量 API 实付 {api} + 订阅赠金抵扣 {credit} + 订阅折算价值 {sub}',
-        'Cost: Equiv. {equiv} = API cash {api} + Promo credits {credit} + Sub equiv. {sub}',
+        '实付：实际现金 {cash} = 订阅月费分摊 {subCash} + 独立 API 实付 {api}{creditNote}',
+        'Cash: {cash} total = Sub alloc {subCash} + API cash {api}{creditNote}',
+        {
+          cash: fmtCost(totalCash, currency, fx),
+          subCash: fmtCost(subCash, currency, fx),
+          api: fmtCost(t.api_cash_usd, currency, fx),
+          creditNote,
+        }
+      ),
+      tr(
+        '等效：等效 API 总价值 {equiv}{roiNote}',
+        'Equiv.: {equiv} API value{roiNote}',
         {
           equiv: fmtCost(t.total_equiv_usd, currency, fx),
-          api: fmtCost(t.api_cash_usd, currency, fx),
-          credit: fmtCost(t.credit_covered_usd, currency, fx),
-          sub: fmtCost(t.sub_equiv_usd, currency, fx),
+          roiNote,
         }
       ),
       tr('按助手：{list}', 'By agent: {list}', {
         list: data.by_agent
-          .map((a) => `${agentLabel(a.agent_group)} ${fmtTokens(a.total_tokens)} (${a.share_tokens_pct}%)`)
+          .map(
+            (a) =>
+              `${agentLabel(a.agent_group)} ${fmtTokens(a.total_tokens)} (${a.share_tokens_pct}% · ${tr('实付', 'Cash')} ${fmtCost(
+                a.total_cash_usd ?? a.api_cash_usd,
+                currency,
+                fx
+              )})`
+          )
           .join(' / '),
       }),
       tr('核心模型：{list}', 'Top models: {list}', {
         list: data.by_model
           .slice(0, 5)
-          .map((m) => `${m.model} ${fmtCost(m.total_equiv_usd, currency, fx)} (${fmtTokens(m.total_tokens)})`)
+          .map(
+            (m) =>
+              `${m.model} ${tr('实付', 'Cash')} ${fmtCost(m.total_cash_usd ?? m.api_cash_usd, currency, fx)} / ${tr(
+                '等效',
+                'Equiv.'
+              )} ${fmtCost(m.total_equiv_usd, currency, fx)}`
+          )
           .join(isEn ? '; ' : '；'),
       }),
     ];
@@ -425,8 +458,8 @@ export const TaskBundleModal: React.FC<Props> = ({
               </div>
               <p className="text-[11px] text-slate-400">
                 {tr(
-                  '自动去重汇总（父子任务同选不重复计费），分别核算独立 API 实付、订阅赠金与订阅折算价值',
-                  'Auto-deduplicates parent/child tasks and separates API cash, promo credits, and subscription equiv. value.'
+                  '自动去重汇总（父子任务同选不重复计费），与首页同口径核算实际现金支出（按月订阅分摊 + 独立 API）与等效 API 总价值',
+                  'Auto-deduplicates parent/child tasks and computes actual cash (monthly sub allocation + API cash) alongside equiv. API value.'
                 )}
               </p>
             </div>
@@ -676,23 +709,55 @@ export const TaskBundleModal: React.FC<Props> = ({
                   </div>
                 </div>
 
-                <div className={`rounded-xl border p-3 ${isDark ? 'border-amber-500/30 bg-slate-950/60' : 'border-amber-200 bg-amber-50/40'}`}>
-                  <div className="text-[11px] text-slate-400">{tr('等效 API 总成本（按计费方式拆解）', 'Equiv. API Cost (by Billing)')}</div>
-                  <div className="mt-1 text-xl font-bold tabular-nums text-sky-400">
-                    {fmtCost(t.total_equiv_usd, currency, fx)}
+                <div
+                  className={`rounded-xl border p-3 ${isDark ? 'border-sky-500/30 bg-slate-950/60' : 'border-sky-200 bg-sky-50/30'}`}
+                  title={tr(
+                    '等效 API 总价值 {equiv}（订阅包内等效 {subEq}）；与首页/工作台账同口径按月用量权重分摊订阅月费',
+                    'Equiv. API value {equiv} (sub equiv. {subEq}); monthly subscription fees are prorated by usage share matching Overview & Work Ledger.',
+                    {
+                      equiv: fmtCost(t.total_equiv_usd, currency, fx),
+                      subEq: fmtCost(t.sub_equiv_usd, currency, fx),
+                    }
+                  )}
+                >
+                  <div className="text-[11px] text-slate-400">{tr('等效 API 总价值 / 实付现金', 'Equiv. API Value / Cash')}</div>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-2 tabular-nums">
+                    <span className="text-xl font-bold text-sky-400">
+                      {fmtCost(t.total_equiv_usd, currency, fx)}
+                    </span>
+                    {t.sub_roi_multiple !== null && t.sub_roi_multiple !== undefined && (
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400 whitespace-nowrap">
+                        {tr('{r}x 回报', '{r}x ROI', { r: t.sub_roi_multiple })}
+                      </span>
+                    )}
                   </div>
-                  <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] tabular-nums">
-                    <span className="font-semibold text-amber-400">
-                      {tr('独立API', 'API Cash')} {fmtCost(t.api_cash_usd, currency, fx)}
+                  {(() => {
+                    const allEq = Math.max(1e-6, t.total_equiv_usd || 1);
+                    return (
+                      <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div className="bg-sky-400" style={{ width: `${(t.sub_equiv_usd / allEq) * 100}%` }} title={tr('订阅包内等效 API', 'Subscription equiv. API')} />
+                        <div className="bg-teal-400" style={{ width: `${(t.credit_covered_usd / allEq) * 100}%` }} title={tr('订阅赠金抵扣', 'Promo credits')} />
+                        <div className="bg-amber-500" style={{ width: `${(t.api_cash_usd / allEq) * 100}%` }} title={tr('按量 API 实际支出', 'Independent API cash')} />
+                      </div>
+                    );
+                  })()}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] tabular-nums">
+                    <span className="font-semibold text-violet-300">
+                      {tr('实付', 'Cash')}{' '}
+                      {fmtCost(t.total_cash_usd ?? (t.api_cash_usd + (t.sub_cash_alloc_usd ?? 0)), currency, fx)}
+                    </span>
+                    <span className="text-slate-400">
+                      {tr('（订阅分摊 {sub} + API ', '(Sub {sub} + API ', {
+                        sub: fmtCost(t.sub_cash_alloc_usd ?? 0, currency, fx),
+                      })}
+                      <span className="text-amber-400">{fmtCost(t.api_cash_usd, currency, fx)}</span>
+                      {tr('）', ')')}
                     </span>
                     {t.credit_covered_usd > 0 && (
-                      <span className="font-semibold text-teal-300">
+                      <span className="rounded bg-teal-500/15 px-1 py-0.5 font-medium text-teal-300">
                         {tr('赠金', 'Credit')} {fmtCost(t.credit_covered_usd, currency, fx)}
                       </span>
                     )}
-                    <span className="text-sky-300">
-                      {tr('订阅等效', 'Sub Equiv.')} {fmtCost(t.sub_equiv_usd, currency, fx)}
-                    </span>
                   </div>
                 </div>
 
@@ -740,16 +805,26 @@ export const TaskBundleModal: React.FC<Props> = ({
                             style={{ width: `${Math.max(2, a.share_tokens_pct)}%`, backgroundColor: agentColor(a.agent_group) }}
                           />
                         </div>
-                        <div className="flex flex-wrap gap-x-3 text-[10px] text-slate-400">
+                        <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-slate-400">
+                          <span className="font-semibold text-violet-300">
+                            {tr('实付', 'Cash')}{' '}
+                            {fmtCost(a.total_cash_usd ?? (a.api_cash_usd + (a.sub_cash_alloc_usd ?? 0)), currency, fx)}
+                          </span>
+                          {(a.sub_cash_alloc_usd ?? 0) > 0 && (
+                            <span>
+                              {tr('订阅分摊', 'Sub')} {fmtCost(a.sub_cash_alloc_usd ?? 0, currency, fx)}
+                            </span>
+                          )}
                           {a.api_cash_usd > 0 && (
-                            <span className="text-amber-400">{tr('独立API', 'API Cash')} {fmtCost(a.api_cash_usd, currency, fx)}</span>
+                            <span className="text-amber-400">API {fmtCost(a.api_cash_usd, currency, fx)}</span>
                           )}
                           {a.credit_covered_usd > 0 && (
                             <span className="text-teal-300">{tr('赠金', 'Credit')} {fmtCost(a.credit_covered_usd, currency, fx)}</span>
                           )}
-                          {a.sub_equiv_usd > 0 && (
-                            <span className="text-sky-400">{tr('订阅等效', 'Sub Equiv.')} {fmtCost(a.sub_equiv_usd, currency, fx)}</span>
-                          )}
+                          <span className="text-sky-400">
+                            {tr('等效', 'Equiv.')} {fmtCost(a.total_equiv_usd, currency, fx)}
+                            {a.sub_roi_multiple ? ` (${a.sub_roi_multiple}x)` : ''}
+                          </span>
                           <span>{tr('命中 {pct}%', '{pct}% hit', { pct: a.cache_hit_rate })}</span>
                         </div>
                       </div>
@@ -775,12 +850,29 @@ export const TaskBundleModal: React.FC<Props> = ({
                       {data.daily_series.map((d) => {
                         const w = Math.max(4, Math.round((d.total_tokens / maxDayTok) * 100));
                         return (
-                          <div key={d.date} className="flex items-center gap-2">
+                          <div
+                            key={d.date}
+                            className="flex items-center gap-2"
+                            title={tr(
+                              '{date} · 实付 {cash}（订阅分摊 {sub} + API {api}）· 等效 {equiv}',
+                              '{date} · Cash {cash} (Sub {sub} + API {api}) · Equiv. {equiv}',
+                              {
+                                date: d.date,
+                                cash: fmtCost(d.total_cash_usd ?? d.api_cash_usd, currency, fx),
+                                sub: fmtCost(d.sub_cash_alloc_usd ?? 0, currency, fx),
+                                api: fmtCost(d.api_cash_usd, currency, fx),
+                                equiv: fmtCost(d.total_equiv_usd, currency, fx),
+                              }
+                            )}
+                          >
                             <span className="w-20 shrink-0 text-slate-400">{d.date}</span>
                             <div className="flex-1 h-2 overflow-hidden rounded-full bg-slate-800">
                               <div className="h-full rounded-full bg-indigo-500" style={{ width: `${w}%` }} />
                             </div>
                             <span className="w-16 shrink-0 text-right font-medium">{fmtTokens(d.total_tokens)}</span>
+                            <span className="hidden w-16 shrink-0 text-right text-violet-300 sm:inline">
+                              {fmtCost(d.total_cash_usd ?? d.api_cash_usd, currency, fx)}
+                            </span>
                             <span className="w-20 shrink-0 text-right text-sky-400">
                               {fmtCost(d.total_equiv_usd, currency, fx)}
                             </span>
@@ -807,35 +899,46 @@ export const TaskBundleModal: React.FC<Props> = ({
                           <th className="py-2 px-2 text-right">{tr('轮次', 'Req')}</th>
                           <th className="py-2 px-2 text-right">{tr('总 Token', 'Total Tokens')}</th>
                           <th className="py-2 px-2 text-right">{tr('命中率', 'Hit %')}</th>
-                          <th className="py-2 px-2 text-right">{tr('独立 API', 'API Cash')}</th>
+                          <th className="py-2 px-2 text-right">{tr('实付现金（分摊/API）', 'Cash (Alloc / API)')}</th>
                           <th className="py-2 px-2 text-right">{tr('赠金抵扣', 'Credits')}</th>
-                          <th className="py-2 pl-2 pr-3 text-right">{tr('订阅等效 / 总计', 'Sub Equiv. / Total')}</th>
+                          <th className="py-2 pl-2 pr-3 text-right">{tr('等效 API 价值', 'Equiv. API Value')}</th>
                         </tr>
                       </thead>
                       <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
-                        {data.by_model.map((m, i) => (
-                          <tr key={`${m.model}-${m.agent_group}-${m.account_id}-${i}`}>
-                            <td className="py-2 pl-3 pr-2 font-mono font-semibold text-indigo-300">{m.model}</td>
-                            <td className="py-2 px-2 text-slate-300">
-                              {agentLabel(m.agent_group)} ·{' '}
-                              <span className="text-[11px] text-slate-400">
-                                {localizeAccountName(m.account_name, m.account_id, lang)}
-                              </span>
-                            </td>
-                            <td className="py-2 px-2 text-right">{m.requests}</td>
-                            <td className="py-2 px-2 text-right font-medium">{fmtTokens(m.total_tokens)}</td>
-                            <td className="py-2 px-2 text-right text-emerald-400">{m.cache_hit_rate}%</td>
-                            <td className="py-2 px-2 text-right text-amber-400">
-                              {m.api_cash_usd > 0 ? fmtCost(m.api_cash_usd, currency, fx) : '—'}
-                            </td>
-                            <td className="py-2 px-2 text-right text-teal-300">
-                              {m.credit_covered_usd > 0 ? fmtCost(m.credit_covered_usd, currency, fx) : '—'}
-                            </td>
-                            <td className="py-2 pl-2 pr-3 text-right font-semibold text-sky-400">
-                              {fmtCost(m.total_equiv_usd, currency, fx)}
-                            </td>
-                          </tr>
-                        ))}
+                        {data.by_model.map((m, i) => {
+                          const rowCash = m.total_cash_usd ?? (m.api_cash_usd + (m.sub_cash_alloc_usd ?? 0));
+                          const isPureApi = m.api_cash_usd > 0 && (m.sub_cash_alloc_usd ?? 0) <= 0;
+                          return (
+                            <tr key={`${m.model}-${m.agent_group}-${m.account_id}-${i}`}>
+                              <td className="py-2 pl-3 pr-2 font-mono font-semibold text-indigo-300">{m.model}</td>
+                              <td className="py-2 px-2 text-slate-300">
+                                {agentLabel(m.agent_group)} ·{' '}
+                                <span className="text-[11px] text-slate-400">
+                                  {localizeAccountName(m.account_name, m.account_id, lang)}
+                                </span>
+                              </td>
+                              <td className="py-2 px-2 text-right">{m.requests}</td>
+                              <td className="py-2 px-2 text-right font-medium">{fmtTokens(m.total_tokens)}</td>
+                              <td className="py-2 px-2 text-right text-emerald-400">{m.cache_hit_rate}%</td>
+                              <td className="py-2 px-2 text-right whitespace-nowrap">
+                                {rowCash > 0 ? (
+                                  <span className={isPureApi ? 'font-semibold text-amber-400' : 'font-semibold text-violet-300'}>
+                                    {isPureApi ? 'API ' : tr('分摊 ', 'Sub ')}
+                                    {fmtCost(rowCash, currency, fx)}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-500">—</span>
+                                )}
+                              </td>
+                              <td className="py-2 px-2 text-right text-teal-300">
+                                {m.credit_covered_usd > 0 ? fmtCost(m.credit_covered_usd, currency, fx) : '—'}
+                              </td>
+                              <td className="py-2 pl-2 pr-3 text-right font-semibold text-sky-400">
+                                {fmtCost(m.total_equiv_usd, currency, fx)}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1024,16 +1127,21 @@ export const TaskBundleModal: React.FC<Props> = ({
                               </div>
                             </td>
                             <td className="whitespace-nowrap py-2 px-2 text-right">
-                              {tk.api_cash_usd > 0 && (
-                                <div className="font-semibold text-amber-400">API {fmtCost(tk.api_cash_usd, currency, fx)}</div>
+                              {((tk.total_cash_usd ?? (tk.api_cash_usd + (tk.sub_cash_alloc_usd ?? 0))) > 0) && (
+                                <div className={`font-semibold ${tk.api_cash_usd > 0 && (tk.sub_cash_alloc_usd ?? 0) <= 0 ? 'text-amber-400' : 'text-violet-300'}`}>
+                                  {tr('实付', 'Cash')}{' '}
+                                  {fmtCost(tk.total_cash_usd ?? (tk.api_cash_usd + (tk.sub_cash_alloc_usd ?? 0)), currency, fx)}
+                                </div>
                               )}
                               {tk.credit_covered_usd > 0 && (
-                                <div className="font-semibold text-teal-300">
+                                <div className="text-[10px] font-medium text-teal-300">
                                   {tr('赠金', 'Credit')} {fmtCost(tk.credit_covered_usd, currency, fx)}
                                 </div>
                               )}
-                              {tk.sub_equiv_usd > 0 && (
-                                <div className="text-sky-400">~{fmtCost(tk.sub_equiv_usd, currency, fx)}</div>
+                              {tk.total_equiv_usd > 0 && (
+                                <div className="text-[10px] text-sky-400">
+                                  {tr('等效', 'Equiv.')} {fmtCost(tk.total_equiv_usd, currency, fx)}
+                                </div>
                               )}
                             </td>
                             <td className="whitespace-nowrap py-2 px-2 text-right text-[11px] text-slate-400">

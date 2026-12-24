@@ -402,3 +402,140 @@ def test_retired_ancient_short_window_does_not_poison_fresh_weekly_window(tmp_pa
         assert q["evidence_state"] == "stable"
     finally:
         db.close()
+
+
+def test_task_bundle_prorates_subscription_cash_consistent_with_overview(tmp_path: Path):
+    cfg = load_config(tmp_path)
+    today_d = datetime.now(timezone.utc).date()
+    month_start = today_d.replace(day=1).isoformat()
+    today_iso = today_d.strftime("%Y-%m-%dT08:00:00Z")
+    cfg["accounts"] = [
+        {
+            "account_id": "codex-pro",
+            "platform": "openai",
+            "display_name": "Codex Pro",
+            "plan_type": "pro",
+            "billing_mode": "window_percent",
+            "quota_source": "codex_embedded",
+            "linked_agents": ["codex"],
+            "monthly_fee": 200.0,
+            "fee_currency": "USD",
+            "fee_configured": True,
+            "active_from": month_start,
+        },
+        {
+            "account_id": "deepseek-api",
+            "platform": "deepseek",
+            "display_name": "DeepSeek API",
+            "plan_type": "api_payg",
+            "billing_mode": "pay_as_you_go",
+            "linked_agents": ["hanako"],
+        },
+    ]
+    db = UsageDatabase(data_dir=tmp_path, timezone_name="Asia/Shanghai", pricing=PricingEngine(tmp_path))
+    try:
+        db.sync_accounts_from_config(cfg["accounts"])
+        db.ingest_batch(
+            IngestBatchRequest(
+                tasks=[
+                    TaskUpsert(
+                        task_id="codex:alpha",
+                        agent_id="codex",
+                        title="Alpha solar analytics",
+                        status="completed",
+                        active_model="gpt-6.3-astra",
+                        started_at=today_iso,
+                        last_active_at=today_iso,
+                    ),
+                    TaskUpsert(
+                        task_id="codex:beta",
+                        agent_id="codex",
+                        title="Beta grid forecast",
+                        status="completed",
+                        active_model="gpt-6.3-astra",
+                        started_at=today_iso,
+                        last_active_at=today_iso,
+                    ),
+                    TaskUpsert(
+                        task_id="hanako:alpha-api",
+                        agent_id="hanako",
+                        title="Alpha API helper",
+                        status="completed",
+                        active_model="deepseek-v4-flash",
+                        started_at=today_iso,
+                        last_active_at=today_iso,
+                    ),
+                ],
+                events=[
+                    UsageEventIn(
+                        event_id="ev-alpha-sub",
+                        agent_id="codex",
+                        task_id="codex:alpha",
+                        account_id="codex-pro",
+                        provider="openai-codex",
+                        model_raw="gpt-6.3-astra",
+                        input_uncached=1_000_000,
+                        output_total=500_000,
+                        total_tokens=1_500_000,
+                        reported_cost_usd=30.0,
+                        pricing_tier="subscription_equiv",
+                        occurred_at=today_iso,
+                    ),
+                    UsageEventIn(
+                        event_id="ev-beta-sub",
+                        agent_id="codex",
+                        task_id="codex:beta",
+                        account_id="codex-pro",
+                        provider="openai-codex",
+                        model_raw="gpt-6.3-astra",
+                        input_uncached=3_000_000,
+                        output_total=1_500_000,
+                        total_tokens=4_500_000,
+                        reported_cost_usd=90.0,
+                        pricing_tier="subscription_equiv",
+                        occurred_at=today_iso,
+                    ),
+                    UsageEventIn(
+                        event_id="ev-alpha-api",
+                        agent_id="hanako",
+                        task_id="hanako:alpha-api",
+                        account_id="deepseek-api",
+                        provider="deepseek",
+                        model_raw="deepseek-v4-flash",
+                        input_uncached=200_000,
+                        output_total=100_000,
+                        total_tokens=300_000,
+                        reported_cost_usd=5.0,
+                        pricing_tier="standard",
+                        occurred_at=today_iso,
+                    ),
+                ],
+            )
+        )
+        agg = UsageAggregator(db)
+        ov = agg.get_overview(start_date=month_start, end_date=today_d.isoformat())
+        expected_sub_fixed = ov["kpi"]["fixed_subscription_usd"]
+        assert expected_sub_fixed > 0
+
+        b_alpha = agg.analyze_task_bundle(keyword_query="alpha", start_date="all", end_date="all")
+        b_beta = agg.analyze_task_bundle(keyword_query="beta", start_date="all", end_date="all")
+        ta, tb = b_alpha["totals"], b_beta["totals"]
+
+        # Exact 1:3 monthly subscription cash split conserving Overview fixed_subscription_usd
+        assert abs((ta["sub_cash_alloc_usd"] + tb["sub_cash_alloc_usd"]) - expected_sub_fixed) < 1e-2
+        assert abs(ta["sub_cash_alloc_usd"] - expected_sub_fixed * 0.25) < 1e-2
+        assert abs(tb["sub_cash_alloc_usd"] - expected_sub_fixed * 0.75) < 1e-2
+
+        # Total cash = API cash + prorated subscription cash, conserving Overview totals
+        assert abs(ta["api_cash_usd"] - ov["kpi"]["api_cost_usd"]) < 1e-4
+        assert abs(ta["total_cash_usd"] - (ta["api_cash_usd"] + ta["sub_cash_alloc_usd"])) < 1e-3
+        assert abs((ta["total_cash_usd"] + tb["total_cash_usd"]) - ov["kpi"]["total_cash_usd"]) < 1e-2
+        assert ta["sub_roi_multiple"] is not None and ta["sub_roi_multiple"] > 0
+
+        # Agent, model, daily, and task breakdowns also expose prorated cash
+        assert abs(sum(a["sub_cash_alloc_usd"] for a in b_alpha["by_agent"]) - ta["sub_cash_alloc_usd"]) < 1e-3
+        assert abs(sum(m["total_cash_usd"] for m in b_alpha["by_model"]) - ta["total_cash_usd"]) < 1e-3
+        assert abs(sum(d["total_cash_usd"] for d in b_alpha["daily_series"]) - ta["total_cash_usd"]) < 1e-3
+        assert abs(sum(tk["total_cash_usd"] for tk in b_alpha["tasks"]) - ta["total_cash_usd"]) < 1e-3
+    finally:
+        db.close()

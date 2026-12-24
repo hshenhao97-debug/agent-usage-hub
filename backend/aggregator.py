@@ -1,6 +1,7 @@
 """Multi-dimensional DSH-grade analytics and aggregation engine."""
 from __future__ import annotations
 
+import calendar
 import csv
 import functools
 import io
@@ -14,7 +15,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from .billing import daily_subscription_fixed_usd as _billing_daily_sub_fixed_usd
-from .billing import replay_promo_credit_ledger
+from .billing import micro_to_usd, replay_promo_credit_ledger
 from .config import format_utc, get_zone, parse_iso_utc, to_local_date_hour
 from .db import UsageDatabase
 from .fuzzy_search import (
@@ -4516,6 +4517,99 @@ class UsageAggregator:
         }
         return summary, items
 
+    def _compute_monthly_sub_alloc_rates(
+        self,
+        conn,
+        credit_ledger: dict[str, Any],
+    ) -> dict[tuple[str, str], tuple[str, float]]:
+        """Return per-(account_id, YYYY-MM) fixed subscription cash allocation rates matching Overview & WorkLedger."""
+        today_str = _today_local(self.db.timezone_name)
+        ver = (self._cache_token(), today_str)
+        with self._resp_lock:
+            hit = self._resp_cache.get(("monthly_sub_alloc_rates",))
+            if hit is not None and hit[0] == ver:
+                return hit[1]
+
+        today_d = _parse_ymd(today_str) or date.today()
+        pricing = self.db.pricing
+        accounts = conn.execute("SELECT account_id, config_json FROM accounts").fetchall()
+        sub_cfgs: dict[str, dict[str, Any]] = {}
+        for acct in accounts:
+            aid = str(acct["account_id"])
+            if self.db._is_subscription_account(aid):
+                try:
+                    sub_cfgs[aid] = json.loads(acct["config_json"] or "{}")
+                except Exception:
+                    sub_cfgs[aid] = {}
+        if not sub_cfgs:
+            return {}
+
+        rollup_rows = conn.execute(
+            """
+            SELECT account_id, substr(local_date, 1, 7) AS ym,
+                   MIN(local_date) AS min_d,
+                   COALESCE(SUM(CASE WHEN pricing_tier = 'subscription_equiv' THEN cost_usd ELSE 0.0 END), 0.0) AS sub_cost,
+                   COALESCE(SUM(CASE WHEN pricing_tier = 'subscription_equiv' THEN total_tokens ELSE 0 END), 0) AS sub_tok
+            FROM daily_rollup
+            GROUP BY account_id, ym
+            """
+        ).fetchall()
+
+        earliest: dict[str, str] = {}
+        pool_cost: dict[tuple[str, str], float] = defaultdict(float)
+        pool_tok: dict[tuple[str, str], int] = defaultdict(int)
+        acct_yms: dict[str, set[str]] = defaultdict(set)
+
+        for r in rollup_rows:
+            aid = str(r["account_id"] or "")
+            ym = str(r["ym"] or "")
+            md = str(r["min_d"] or "")
+            if md and (aid not in earliest or md < earliest[aid]):
+                earliest[aid] = md
+            if aid in sub_cfgs and len(ym) == 7 and ym[4] == "-":
+                pool_cost[(aid, ym)] += float(r["sub_cost"] or 0.0)
+                pool_tok[(aid, ym)] += int(r["sub_tok"] or 0)
+                acct_yms[aid].add(ym)
+
+        for (src_sub, ds), cov in (credit_ledger.get("credit_by_sub_day") or {}).items():
+            if src_sub in sub_cfgs and cov > 1e-12 and len(ds) >= 7:
+                if src_sub not in earliest or ds < earliest[src_sub]:
+                    earliest[src_sub] = ds
+                ym = ds[:7]
+                pool_cost[(src_sub, ym)] += float(cov)
+                acct_yms[src_sub].add(ym)
+
+        rates: dict[tuple[str, str], tuple[str, float]] = {}
+        for aid, cfg_extra in sub_cfgs.items():
+            ed = _parse_ymd(earliest.get(aid))
+            for ym in acct_yms.get(aid, ()):
+                try:
+                    y, m = int(ym[:4]), int(ym[5:7])
+                    d0 = date(y, m, 1)
+                    d1 = min(date(y, m, calendar.monthrange(y, m)[1]), today_d)
+                except Exception:
+                    continue
+                if d0 > today_d:
+                    continue
+                month_fixed_usd = 0.0
+                cur = d0
+                while cur <= d1:
+                    month_fixed_usd += _daily_subscription_fixed_usd(cfg_extra, cur, today_d, pricing, ed)
+                    cur += timedelta(days=1)
+                if month_fixed_usd <= 0.0:
+                    continue
+                pc = pool_cost.get((aid, ym), 0.0)
+                pt = pool_tok.get((aid, ym), 0)
+                if pc > 1e-12:
+                    rates[(aid, ym)] = ("cost", month_fixed_usd / pc)
+                elif pt > 0:
+                    rates[(aid, ym)] = ("tokens", month_fixed_usd / pt)
+
+        if (self._cache_token(), today_str) == ver:
+            with self._resp_lock:
+                self._resp_cache[("monthly_sub_alloc_rates",)] = (ver, rates)
+        return rates
+
     def analyze_task_bundle(
         self,
         task_ids: list[str] | None = None,
@@ -4616,6 +4710,10 @@ class UsageAggregator:
                 "api_cash_usd": 0.0,
                 "credit_covered_usd": 0.0,
                 "sub_equiv_usd": 0.0,
+                "sub_cash_alloc_usd": 0.0,
+                "total_cash_usd": 0.0,
+                "sub_roi_multiple": None,
+                "net_savings_usd": 0.0,
                 "total_equiv_usd": 0.0,
                 "conversation_tokens": 0,
                 "overhead_tokens": 0,
@@ -4687,6 +4785,8 @@ class UsageAggregator:
             ).fetchall()
 
             ev_split = credit_ledger["event_split"]
+            ev_grants = credit_ledger.get("event_grant_allocations") or {}
+            sub_alloc_rates = self._compute_monthly_sub_alloc_rates(conn, credit_ledger)
             seen_events: set[str] = set()
             used_tasks: set[str] = set()
             totals = dict(empty_totals)
@@ -4733,6 +4833,12 @@ class UsageAggregator:
 
                 if tier == "subscription_equiv":
                     api_cash, cred_cov, sub_eq = 0.0, 0.0, cost
+                    rate_info = sub_alloc_rates.get((aid, ld[:7])) if ld else None
+                    if rate_info:
+                        rmode, rval = rate_info
+                        sub_cash = (cost * rval) if rmode == "cost" else (tot * rval)
+                    else:
+                        sub_cash = 0.0
                 else:
                     sp = ev_split.get(eid)
                     if sp is not None:
@@ -4740,6 +4846,14 @@ class UsageAggregator:
                         sub_eq = 0.0
                     else:
                         cred_cov, api_cash, sub_eq = 0.0, cost, 0.0
+                    sub_cash = 0.0
+                    if cred_cov > 1e-12 and ld:
+                        ym = ld[:7]
+                        for g in ev_grants.get(eid, ()):
+                            if g.source_subscription:
+                                rinfo = sub_alloc_rates.get((g.source_subscription, ym))
+                                if rinfo and rinfo[0] == "cost":
+                                    sub_cash += micro_to_usd(g.covered_micro) * rinfo[1]
 
                 totals["requests"] += 1
                 if r["status"] != "ok":
@@ -4755,6 +4869,7 @@ class UsageAggregator:
                 totals["api_cash_usd"] += api_cash
                 totals["credit_covered_usd"] += cred_cov
                 totals["sub_equiv_usd"] += sub_eq
+                totals["sub_cash_alloc_usd"] += sub_cash
                 totals["total_equiv_usd"] += cost
                 totals["total_llm_duration_ms"] += dur
                 if r["call_category"] == "conversation":
@@ -4782,6 +4897,7 @@ class UsageAggregator:
                         "api_cash_usd": 0.0,
                         "credit_covered_usd": 0.0,
                         "sub_equiv_usd": 0.0,
+                        "sub_cash_alloc_usd": 0.0,
                         "total_equiv_usd": 0.0,
                     }
                     by_agent[ag_group] = ag_slot
@@ -4793,6 +4909,7 @@ class UsageAggregator:
                 ag_slot["api_cash_usd"] += api_cash
                 ag_slot["credit_covered_usd"] += cred_cov
                 ag_slot["sub_equiv_usd"] += sub_eq
+                ag_slot["sub_cash_alloc_usd"] += sub_cash
                 ag_slot["total_equiv_usd"] += cost
 
                 # Model + Agent + Account roll-up
@@ -4812,6 +4929,7 @@ class UsageAggregator:
                         "api_cash_usd": 0.0,
                         "credit_covered_usd": 0.0,
                         "sub_equiv_usd": 0.0,
+                        "sub_cash_alloc_usd": 0.0,
                         "total_equiv_usd": 0.0,
                     }
                     by_model[mkey] = m_slot
@@ -4823,6 +4941,7 @@ class UsageAggregator:
                 m_slot["api_cash_usd"] += api_cash
                 m_slot["credit_covered_usd"] += cred_cov
                 m_slot["sub_equiv_usd"] += sub_eq
+                m_slot["sub_cash_alloc_usd"] += sub_cash
                 m_slot["total_equiv_usd"] += cost
 
                 # Daily roll-up
@@ -4836,6 +4955,7 @@ class UsageAggregator:
                             "api_cash_usd": 0.0,
                             "credit_covered_usd": 0.0,
                             "sub_equiv_usd": 0.0,
+                            "sub_cash_alloc_usd": 0.0,
                             "total_equiv_usd": 0.0,
                         }
                         by_day[ld] = d_slot
@@ -4844,6 +4964,7 @@ class UsageAggregator:
                     d_slot["api_cash_usd"] += api_cash
                     d_slot["credit_covered_usd"] += cred_cov
                     d_slot["sub_equiv_usd"] += sub_eq
+                    d_slot["sub_cash_alloc_usd"] += sub_cash
                     d_slot["total_equiv_usd"] += cost
 
                 # Owner task roll-up (child tasks fold cleanly into matched root parent)
@@ -4870,6 +4991,7 @@ class UsageAggregator:
                         "api_cash_usd": 0.0,
                         "credit_covered_usd": 0.0,
                         "sub_equiv_usd": 0.0,
+                        "sub_cash_alloc_usd": 0.0,
                         "total_equiv_usd": 0.0,
                         "first_active_at": occ,
                         "last_active_at": occ,
@@ -4885,6 +5007,7 @@ class UsageAggregator:
                 t_slot["api_cash_usd"] += api_cash
                 t_slot["credit_covered_usd"] += cred_cov
                 t_slot["sub_equiv_usd"] += sub_eq
+                t_slot["sub_cash_alloc_usd"] += sub_cash
                 t_slot["total_equiv_usd"] += cost
                 if occ and (not t_slot["first_active_at"] or occ < t_slot["first_active_at"]):
                     t_slot["first_active_at"] = occ
@@ -4899,15 +5022,26 @@ class UsageAggregator:
             tot_tok = totals["total_tokens"]
             totals["cache_hit_rate"] = _safe_cache_rate(totals["input_uncached"], totals["cache_read"])
             totals["overhead_ratio"] = round((totals["overhead_tokens"] / tot_tok) * 100.0, 2) if tot_tok > 0 else 0.0
+            raw_api_cash = totals["api_cash_usd"]
+            raw_cred_cov = totals["credit_covered_usd"]
+            raw_sub_eq = totals["sub_equiv_usd"]
+            raw_sub_cash = totals["sub_cash_alloc_usd"]
+            raw_sub_shadow = raw_sub_eq + raw_cred_cov
             totals["cache_savings_usd"] = round(totals["cache_savings_usd"], 4)
-            totals["api_cash_usd"] = round(totals["api_cash_usd"], 4)
-            totals["credit_covered_usd"] = round(totals["credit_covered_usd"], 4)
-            totals["sub_equiv_usd"] = round(totals["sub_equiv_usd"], 4)
+            totals["api_cash_usd"] = round(raw_api_cash, 4)
+            totals["credit_covered_usd"] = round(raw_cred_cov, 4)
+            totals["sub_equiv_usd"] = round(raw_sub_eq, 4)
+            totals["sub_cash_alloc_usd"] = round(raw_sub_cash, 4)
+            totals["total_cash_usd"] = round(raw_api_cash + raw_sub_cash, 4)
+            totals["sub_roi_multiple"] = round(raw_sub_shadow / raw_sub_cash, 2) if raw_sub_cash > 0.01 else None
+            totals["net_savings_usd"] = round(raw_sub_shadow - raw_sub_cash, 4) if raw_sub_cash > 0.0 else 0.0
             totals["total_equiv_usd"] = round(totals["total_equiv_usd"], 4)
             totals["active_days"] = len(active_days_set)
 
             agents_out = []
             for a in sorted(by_agent.values(), key=lambda x: (-x["total_tokens"], -x["total_equiv_usd"])):
+                ag_sub_shadow = a["sub_equiv_usd"] + a["credit_covered_usd"]
+                ag_sub_cash = a["sub_cash_alloc_usd"]
                 agents_out.append(
                     {
                         "agent_group": a["agent_group"],
@@ -4919,6 +5053,9 @@ class UsageAggregator:
                         "api_cash_usd": round(a["api_cash_usd"], 4),
                         "credit_covered_usd": round(a["credit_covered_usd"], 4),
                         "sub_equiv_usd": round(a["sub_equiv_usd"], 4),
+                        "sub_cash_alloc_usd": round(ag_sub_cash, 4),
+                        "total_cash_usd": round(a["api_cash_usd"] + ag_sub_cash, 4),
+                        "sub_roi_multiple": round(ag_sub_shadow / ag_sub_cash, 2) if ag_sub_cash > 0.01 else None,
                         "total_equiv_usd": round(a["total_equiv_usd"], 4),
                     }
                 )
@@ -4938,6 +5075,8 @@ class UsageAggregator:
                         "api_cash_usd": round(m["api_cash_usd"], 4),
                         "credit_covered_usd": round(m["credit_covered_usd"], 4),
                         "sub_equiv_usd": round(m["sub_equiv_usd"], 4),
+                        "sub_cash_alloc_usd": round(m["sub_cash_alloc_usd"], 4),
+                        "total_cash_usd": round(m["api_cash_usd"] + m["sub_cash_alloc_usd"], 4),
                         "total_equiv_usd": round(m["total_equiv_usd"], 4),
                     }
                 )
@@ -4950,6 +5089,8 @@ class UsageAggregator:
                     "api_cash_usd": round(d["api_cash_usd"], 4),
                     "credit_covered_usd": round(d["credit_covered_usd"], 4),
                     "sub_equiv_usd": round(d["sub_equiv_usd"], 4),
+                    "sub_cash_alloc_usd": round(d["sub_cash_alloc_usd"], 4),
+                    "total_cash_usd": round(d["api_cash_usd"] + d["sub_cash_alloc_usd"], 4),
                     "total_equiv_usd": round(d["total_equiv_usd"], 4),
                 }
                 for d in sorted(by_day.values(), key=lambda x: x["date"])
@@ -4983,6 +5124,8 @@ class UsageAggregator:
                         "api_cash_usd": round(t["api_cash_usd"], 4),
                         "credit_covered_usd": round(t["credit_covered_usd"], 4),
                         "sub_equiv_usd": round(t["sub_equiv_usd"], 4),
+                        "sub_cash_alloc_usd": round(t["sub_cash_alloc_usd"], 4),
+                        "total_cash_usd": round(t["api_cash_usd"] + t["sub_cash_alloc_usd"], 4),
                         "total_equiv_usd": round(t["total_equiv_usd"], 4),
                         "first_active_at": t["first_active_at"],
                         "last_active_at": t["last_active_at"],
@@ -5022,6 +5165,8 @@ class UsageAggregator:
                     "api_cash_usd": 0.0,
                     "credit_covered_usd": 0.0,
                     "sub_equiv_usd": 0.0,
+                    "sub_cash_alloc_usd": 0.0,
+                    "total_cash_usd": 0.0,
                     "total_equiv_usd": 0.0,
                     "agents": [],
                 }
@@ -5055,6 +5200,8 @@ class UsageAggregator:
                     "api_cash_usd": t["api_cash_usd"],
                     "credit_covered_usd": t["credit_covered_usd"],
                     "sub_equiv_usd": t["sub_equiv_usd"],
+                    "sub_cash_alloc_usd": t["sub_cash_alloc_usd"],
+                    "total_cash_usd": t["total_cash_usd"],
                     "total_equiv_usd": t["total_equiv_usd"],
                     "agents": [a["agent_group"] for a in res["by_agent"]],
                 }

@@ -243,7 +243,7 @@ def test_p1_1_update_subscription_plans_total_net_only_change(tmp_path: Path):
         }
     ]
     save_config(cfg, tmp_path)
-    app = create_app(data_dir=tmp_path, enable_collectors=False)
+    app = create_app(data_dir=tmp_path, enable_collectors=False, work_ledger_sources={})
     with TestClient(app) as client:
         resp = client.post(
             "/api/v1/accounts/subscriptions",
@@ -404,7 +404,7 @@ def test_p1_5_work_ledger_independent_l4_evidence_authorization(tmp_path: Path):
     cfg["server"]["evidence_token"] = "ev-secret-456"
     save_config(cfg, tmp_path)
 
-    app = create_app(data_dir=tmp_path, enable_collectors=False)
+    app = create_app(data_dir=tmp_path, enable_collectors=False, work_ledger_sources={})
     now = datetime.now(timezone.utc) - timedelta(minutes=5)
     app.state.db.ingest_batch(
         IngestBatchRequest(
@@ -613,7 +613,7 @@ def test_r2_p1_2_subscription_save_never_disables_positive_total_net_period(tmp_
         }
     ]
     save_config(cfg, tmp_path)
-    app = create_app(data_dir=tmp_path, enable_collectors=False)
+    app = create_app(data_dir=tmp_path, enable_collectors=False, work_ledger_sources={})
     with TestClient(app) as client:
         # Simulate form save where monthly_fee=0 derives fee_configured=False
         resp = client.post(

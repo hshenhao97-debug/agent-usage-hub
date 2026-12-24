@@ -143,6 +143,27 @@ class QuotaCalibrationRequest(BaseModel):
 class PricingUpdateRequest(BaseModel):
     exchange_rate_cny_per_usd: float | None = None
     models: dict[str, dict[str, Any]]
+    dry_run: bool = False
+    recompute_history: bool = True
+    only_changed: bool = False
+    start_utc: str | None = None
+    end_utc: str | None = None
+
+
+class PricingRecomputeRequest(BaseModel):
+    dry_run: bool = True
+    only_changed: bool = True
+    start_utc: str | None = None
+    end_utc: str | None = None
+    models: list[str] | None = None
+    accounts: list[str] | None = None
+
+
+class PricingScanRequest(BaseModel):
+    vendors: list[str] | None = None
+    lookahead_days: int = 45
+    timeout_seconds: int = 15
+    save_report: bool = True
 
 
 class SubscriptionPlanUpdateItem(BaseModel):

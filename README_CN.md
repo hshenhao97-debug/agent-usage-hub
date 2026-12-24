@@ -90,19 +90,27 @@ flowchart LR
 | **Antigravity** | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`、`conversation_summaries.db`、annotations | 确定性内容指纹 + 分叉祖先链；独立子代理严格保护 | 官方 `agy usage --json` CLI 轮询（90 秒）：`7d_gemini`、`5h_rolling`、`7d_claude` |
 | **Claude Code** | `~/.claude/projects/**/*.jsonl` | `requestId` 流式去重；子代理日志折叠；跨平台项目目录名还原 | 诚实本地估算（滚动 5h / 7d 实耗） |
 | **Kimi Work / Code** | Kimi Work `daimon`（Kimi 桌面端本地存储目录）`sessions/`；`~/.kimi-code/sessions/**/wire.jsonl` | `usage.record` 去重；有限深度 scandir；`state.json` 会话 ID 映射 | Kimi Code OAuth → API `remaining`；HTTP 401 自动回落长效 API Key |
-| **Hanako / OpenHanako** | `~/.hanako/usage-ledger.sqlite`、`session-manifest.db`、`task-runtime.sqlite`、实时 JSONL | `entry_order` / `requestId` 去重；SQLite + WAL 签名跳过 | 本地密钥读取供应商余额 API（Moonshot / DeepSeek）；其余按预算估算 |
+| **Hanako / OpenHanako** | `~/.hanako/usage-ledger.sqlite`、`session-manifest.db`、`task-runtime.sqlite`、实时 JSONL | `entry_order` / `requestId` 去重；SQLite + WAL 签名跳过 | 本地密钥读取供应商余额 API（Moonshot / DeepSeek）；阿里云百炼 Token Plan 官方 CLI（`bl usage token-plan --output json`）；其余按预算估算 |
 | **自定义 Agent** | `POST /api/v1/ingest/batch`（Push Ingest） | 调用方提供稳定 `event_id` | 受限 Schema 下的调用方自报快照 |
 
-## v2.0.3 核心能力
+## v2.1.0 核心能力
 
+- **专题任务包（灵活打包）与跨天用量统计**：支持把分散在多天、多 Agent 窗口里的相关任务自由组装成可复用的「专题任务包」——跨搜索手工勾选记忆篮与统一检索规则取并集，支持任意深度子任务展开、排除项优先、按任务级时间窗精确裁剪、零重复计费与可解释命中证据（详见下方口径说明）。
 - **五维 Token 拆解**：未缓存输入 / 缓存读取 / 缓存写入 / 输出 / 推理，逐事件、任务、模型、项目、按日汇总，含缓存节省与上下文膨胀曲线。
-- **四档配额可信度与证据仲裁**：每个窗口标注 `official` / `cli_calibrated` / `local_estimate` / `unknown`。重置优先仲裁区分固定窗真重置、时钟偏差（`pending_reset`）、滚动窗自然释放、同周期骤降（`suspect`）与跨源 >25pp 冲突（`contradicted`，保留稳定值并告警）；过期快照回退 `unknown`。
-- **只读配额建议**：`GET /api/v1/quotas/advice`（Schema 2.0）、MCP 工具 `get_quota_advice` 与 CLI `advice`：峰谷定价窗与下次翻转时刻、FEFO 下一笔赠金到期、现金溢出风险与通用推荐排序。未知 / 过期 / 冲突 / 耗尽（≤2%）池严禁进入正面推荐。
-- **工作项目台账与零误差守恒**：板块 → 工作项 → 会话片段 → 按需脱敏轮次证据。全部金额以整数微美元（刻度 1,000,000）核算并采用确定性最大余数分摊，四口径 `conservation_diff_micro == 0`。改归幂等（`expected_revision`，冲突返回 HTTP 409），沉淀规则持久化于独立侧车库。
+- **历史分段生效计价与每周价格巡检**：新增 UTC 左闭右开 `[effective_from, effective_to)` 分段生效费率（`effective_periods`）与动态错峰倍率；启动防历史回溯篡改（默认 Dry-Run 差异预演 + 显式作用域重算 `POST /api/v1/pricing/recompute`）；内置 SSRF 护栏的每周公开价格/优惠巡检器（`scripts/pricing_weekly_scan.py`、`/api/v1/pricing/audit|scans|scan`）。
+- **四档配额可信度、官方 CLI 实测与采样新鲜度**：每个窗口标注 `official` / `cli_calibrated` / `local_estimate` / `unknown`；支持 `agy usage --json` 与阿里云百炼 Token Plan 官方 CLI（`bl usage token-plan --output json`）单飞异步缓存探针，异常时自动保留最近有效值或回退预算估算。重置优先仲裁区分固定窗真重置、时钟偏差（`pending_reset`）、滚动窗自然释放、同周期骤降（`suspect`）与跨源 >25pp 冲突（`contradicted`）；过期快照回退 `unknown`。
+- **只读配额建议**：`GET /api/v1/quotas/advice`（Schema 2.0）、MCP 工具 `get_quota_advice` 与 CLI `advice`：峰谷定价窗与下次翻转时刻、FEFO 下一笔赠金到期、现金溢出风险、原始采样时间 `observed_at` 与陈旧秒数 `observed_age_seconds`，以及通用推荐排序。未知 / 过期 / 冲突 / 耗尽（≤2%）池严禁进入正面推荐。
+- **工作项目台账与跨窗口工单归组**：板块 → 工作项 → 会话片段 → 按需脱敏轮次证据；支持无目录命中时的跨日显式多段工单归组，按项目/工作区及括号/分期/分区限定词严格隔离防误并，并保留独立短工作段。全部金额以整数微美元（刻度 1,000,000）核算并采用确定性最大余数分摊，四口径 `conservation_diff_micro == 0`，改归幂等（`expected_revision`，冲突返回 HTTP 409）。
 - **FEFO 赠金账本**：多笔订阅赠金按先到期先核销回放；每笔事件清晰拆分为独立 API 实付 / 赠金抵扣 / 订阅等效价值。
 - **九维健康诊断**：缓存命中漂移、上下文膨胀、非主对话开销、高阶模型低效使用、轮次震荡、慢响应、额度与同步健康、跨会话重复、未定价模型回退；每条结论附严重度与潜在节省估算。
-- **SQLite WAL 一致性防护**：活库读取统一 `mode=ro` + `query_only=ON` 并置于 `BEGIN`/`ROLLBACK` 快照事务；JSONL 半行不前进游标；工作台账采用进程级单写者租约。
+- **非阻塞运行稳定性与 SQLite WAL 防护**：`/api/v1/health` 改纯异步零阻塞；仓外自动滚动脱敏运行/崩溃/故障日志（Windows 为 `%LOCALAPPDATA%\AgentUsageHub\logs`，Linux/macOS 为 `~/.local/state/agent-usage-hub/logs`）；SQLite 坏连接淘汰与停机排空防死锁；活库读取统一 `mode=ro` + `query_only=ON` 快照事务，JSONL 半行不前进游标。
 - **成本溯源与有效活跃时长**：任务级透出 `source_reported` / `rate_card` / `mixed_with_fallback` / `fallback_only`（来源实报金额含零值优先）；3 分钟停顿截断与全局区间并集去重，避免并发父子任务重复累加专注时长。
+
+### 专题任务包（灵活打包）如何统计跨天用量
+
+- **统一检索语法**：任务页、专题包关键词与单列历史补估共用同一套检索规则，覆盖标题、任务 ID、项目名、工作区路径及所选日期内调用过的模型名。空格表示多词同时命中（可跨字段），`|`、`,`、`、`、`;` 分隔多组 OR 条件，带平台前缀的任务 ID 按字面匹配。
+- **任意深度折叠与排除优先**：手工勾选与关键词命中取并集，排除项始终优先。开启包含子任务后按父子链逐层展开，遇到排除项即停止；其下独立手选或命中关键词的子任务仍可入包。多个入口命中同一任务时归并至最高入选祖先，每笔事件严格只计一次，折叠后再四舍五入且仅统计时间窗内有请求的贡献者。
+- **时间窗裁剪与独立口径**：打开专题包默认统计全部历史，可一键切至任务页所选日期（按账本时区含首尾日）；单任务可另设精确时间窗，子任务默认继承最近一级时间窗。分析接口返回 `selection_scope`、`match_source`、`match_evidence` 与 `children`，预览已保存专题时支持临时清空手选或关键词而不改动原包；API 实付、赠金抵扣与订阅等效金额始终分列呈现。
 
 ## 更多界面预览（合成演示数据）
 
@@ -201,12 +209,13 @@ python tests/ui_quota_sort_playwright.py ./_ui_quota_sort_out    # 6 视口鼠�
 ## 仓库目录结构
 
 ```text
-backend/            FastAPI 应用、五端适配器、聚合器、计费核、诊断引擎、WorkLedger、demo_seed
+backend/            FastAPI 应用、五端适配器、聚合器、计费核、诊断引擎、价格巡检、WorkLedger、demo_seed
 frontend/           React 18 + Vite + Tailwind + ECharts 前端（构建至 frontend/dist）
 antigravity-plugin/ MCP App、MCP 服务、usage-hub CLI 技能与部署脚本
+scripts/            独立只读维护脚本（每周公开价格与优惠巡检）
 tests/              pytest 测试集与无头 Playwright 巡检脚本（全合成夹具）
 config.example.yaml 带注释的通用配置模板
-pricing.default.yaml 默认模型费率卡 · PRICING.md 依据与估算边界
+pricing.default.yaml 默认模型费率卡（含分段生效 effective_periods）· PRICING.md 依据与估算边界
 ```
 
 ## 贡献与开源协议

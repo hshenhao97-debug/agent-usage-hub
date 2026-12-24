@@ -49,10 +49,12 @@ _POOL_KEYS = {
     "windows", "confidence_tier", "evidence_state", "remaining_pct", "remaining_value", "unit",
     "resets_at", "reset_in_hours", "valid_until", "grant_expiries", "next_expires_at",
     "next_expiry_days_remaining", "cash_overflow_risk", "risk_level",
+    "observed_at", "oldest_observed_at", "observed_age_seconds", "all_windows_observed",
 }
 _WINDOW_KEYS = {
     "window_name", "remaining_pct", "used_pct", "remaining_value", "unit", "resets_at",
     "reset_in_hours", "valid_until", "source_kind", "confidence_tier", "evidence_state",
+    "observed_at", "observed_age_seconds",
 }
 _PRICING_KEYS = {"rate_card_id", "timezone", "is_peak", "multiplier_or_discount", "next_change_at", "next_change_local"}
 _REC_KEYS = {"account_id", "rank", "risk_level", "confidence_tier", "reason_codes", "summary"}
@@ -555,6 +557,138 @@ def test_off_peak_active_reason_when_any_card_off_peak(tmp_path: Path):
     assert pw["next_change_local"] is None
     rec = advice["recommendations"][0]
     assert "off_peak_active" in rec["reason_codes"]
+    db.close()
+
+
+# ---------------------------------------------------------------------------
+# Observation timestamps and freshness
+# ---------------------------------------------------------------------------
+
+def _observed_pool(tmp_path: Path, monkeypatch, windows: list[dict], now: datetime) -> tuple[object, dict]:
+    app, db, agg = _make_app(tmp_path, accounts=[])
+    account = {
+        "account_id": "advice-observed",
+        "display_name": "Observed",
+        "platform": "openai",
+        "billing_mode": "window_percent",
+        "is_subscription": True,
+        "linked_agents": [],
+        "windows": windows,
+    }
+    monkeypatch.setattr(agg, "get_quotas_summary", lambda: [account])
+    return db, build_quota_advice(db, agg, now_utc=now)["pools"][0]
+
+
+def _observed_window(window_name: str, remaining_pct: float, observed_at) -> dict:
+    return {
+        "window_name": window_name,
+        "used_percent": 100.0 - remaining_pct,
+        "remaining_value": remaining_pct,
+        "limit_value": 100.0,
+        "unit": "percent",
+        "source_kind": "exact_api",
+        "resets_at": "2026-12-23T00:00:00Z",
+        "observed_at": observed_at,
+    }
+
+
+def test_observed_at_pool_rollup_uses_oldest_and_worst_age(tmp_path: Path, monkeypatch):
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    older = " 2026-12-21T22:00:00Z "
+    newer = "2026-12-21T23:30:00Z"
+    db, pool = _observed_pool(
+        tmp_path,
+        monkeypatch,
+        [
+            _observed_window("5h_rolling", 80.0, older),
+            _observed_window("7d_weekly", 60.0, newer),
+        ],
+        now,
+    )
+
+    windows = {w["window_name"]: w for w in pool["windows"]}
+    assert windows["5h_rolling"]["observed_at"] == older.strip()
+    assert windows["5h_rolling"]["observed_age_seconds"] == 7200.0
+    assert windows["7d_weekly"]["observed_at"] == newer
+    assert windows["7d_weekly"]["observed_age_seconds"] == 1800.0
+    # The tighter weekly window is binding; its timestamp wins over the pool fallback.
+    assert pool["observed_at"] == newer
+    assert pool["oldest_observed_at"] == older.strip()
+    assert pool["observed_age_seconds"] == 7200.0
+    assert pool["all_windows_observed"] is True
+    assert pool["observed_at"] != "2026-12-22T00:00:00.000Z"
+    db.close()
+
+
+def test_observed_at_missing_disables_pool_age(tmp_path: Path, monkeypatch):
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    present = "2026-12-21T23:00:00Z"
+    db, pool = _observed_pool(
+        tmp_path,
+        monkeypatch,
+        [
+            _observed_window("5h_rolling", 60.0, None),
+            _observed_window("7d_weekly", 80.0, present),
+        ],
+        now,
+    )
+
+    assert pool["windows"][0]["observed_at"] is None
+    assert pool["windows"][0]["observed_age_seconds"] is None
+    # The binding window is missing its reading, so fall back to the oldest valid one.
+    assert pool["observed_at"] == present
+    assert pool["oldest_observed_at"] == present
+    assert pool["observed_age_seconds"] is None
+    assert pool["all_windows_observed"] is False
+    db.close()
+
+
+def test_observed_at_future_clamps_age_to_zero(tmp_path: Path, monkeypatch):
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    future = "2026-12-22T00:05:00Z"
+    db, pool = _observed_pool(
+        tmp_path, monkeypatch, [_observed_window("5h_rolling", 60.0, future)], now
+    )
+
+    assert pool["windows"][0]["observed_age_seconds"] == 0.0
+    assert pool["observed_age_seconds"] == 0.0
+    assert pool["all_windows_observed"] is True
+    db.close()
+
+
+def test_observed_at_invalid_does_not_fabricate_freshness(tmp_path: Path, monkeypatch):
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    bad_cases = [
+        ("not-a-time", "not-a-time"),
+        ("2026-12-22", "2026-12-22"),
+        ("2026-12-22T00:00:00", "2026-12-22T00:00:00"),
+        ("999999999999999999", "999999999999999999"),
+        ("0001-01-01T00:00:00+01:00", "0001-01-01T00:00:00+01:00"),
+        ("9999-12-31T23:50:00-02:00", "9999-12-31T23:50:00-02:00"),
+        (1700000000, "1700000000"),
+    ]
+    for idx, (bad, expected_raw) in enumerate(bad_cases):
+        sub = tmp_path / f"bad_{idx}"
+        sub.mkdir(exist_ok=True)
+        db, pool = _observed_pool(
+            sub, monkeypatch, [_observed_window("5h_rolling", 60.0, bad)], now
+        )
+        assert pool["windows"][0]["observed_at"] == expected_raw
+        assert pool["windows"][0]["observed_age_seconds"] is None
+        assert pool["windows"][0]["evidence_state"] == "unknown"
+        assert pool["oldest_observed_at"] is None
+        assert pool["observed_age_seconds"] is None
+        assert pool["all_windows_observed"] is False
+        db.close()
+
+
+def test_upstream_probe_warning_suspect_is_preserved(tmp_path: Path, monkeypatch):
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    win = _observed_window("5h_rolling", 70.0, "2026-12-21T23:55:00Z")
+    win["probe_warning"] = {"evidence_state": "suspect", "sources": [{"evidence_state": "suspect"}]}
+    db, pool = _observed_pool(tmp_path, monkeypatch, [win], now)
+    assert pool["windows"][0]["evidence_state"] == "suspect"
+    assert pool["evidence_state"] == "suspect"
     db.close()
 
 

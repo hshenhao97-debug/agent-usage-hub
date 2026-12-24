@@ -81,6 +81,22 @@ export function fmtCountdown(iso: string | null | undefined): string {
   return `${mins}分钟后`;
 }
 
+export function fmtResetBjt(iso: string | null | undefined, withYear = false): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const opts: Intl.DateTimeFormatOptions = {
+    timeZone: 'Asia/Shanghai',
+    hour12: false,
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  };
+  if (withYear) opts.year = 'numeric';
+  return d.toLocaleString('zh-CN', opts).replace(/\//g, '-');
+}
+
 export function fmtNativeMoney(amount: number | null | undefined, currency = 'USD'): string {
   const v = Number(amount || 0);
   const c = (currency || 'USD').toUpperCase();

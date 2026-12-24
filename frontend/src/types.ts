@@ -28,7 +28,7 @@ export interface QuotaWindow {
   confidence_label?: string;
   evidence_state?: EvidenceState;
   evidence_reason?: string | null;
-  probe_warning?: { evidence_state?: string; evidence_reason?: string; observed_at?: string } | null;
+  probe_warning?: { evidence_state?: string; evidence_reason?: string; observed_at?: string; error_kind?: string } | null;
   extra: Record<string, any>;
 }
 

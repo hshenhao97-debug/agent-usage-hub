@@ -29,6 +29,7 @@ class Catalog:
     rules: tuple
     pins: tuple
     off_ledger_subscriptions: tuple
+    shipped: bool = False
 
     def match(self, text, paths):
         path_text = '\n'.join(paths)
@@ -58,7 +59,8 @@ def load_catalog(data_dir=None, *, pin_rules=(), off_ledger_subscriptions=()) ->
     Their cash is displayed separately and never becomes event cost.
     """
     path = hub_dir(data_dir) / 'work_catalog.yaml'
-    data = read_yaml(path if path.is_file() else Path(__file__).with_name('work_catalog.default.yaml'))
+    shipped = not path.is_file()
+    data = read_yaml(Path(__file__).with_name('work_catalog.default.yaml') if shipped else path)
     items, rules = {}, []
     for item in data.get('work_items', []):
         wid = item['work_id']
@@ -70,4 +72,4 @@ def load_catalog(data_dir=None, *, pin_rules=(), off_ledger_subscriptions=()) ->
                       tuple(re.compile(p, re.I) for p in item.get('content_patterns', []))))
     pins = tuple(compile_pin(r) for r in (*data.get('pin_rules', []), *pin_rules) if r.get('active', True))
     external = {r['account_id']: r for r in (*data.get('off_ledger_subscriptions', []), *off_ledger_subscriptions)}
-    return Catalog(items, tuple(rules), pins, tuple(external.values()))
+    return Catalog(items, tuple(rules), pins, tuple(external.values()), shipped=shipped)

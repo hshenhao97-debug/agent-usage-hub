@@ -108,6 +108,8 @@ from .models import (
     CodexBackfillRequest,
     ExternalIngestBatchRequest,
     IngestBatchRequest,
+    PricingRecomputeRequest,
+    PricingScanRequest,
     PricingUpdateRequest,
     QuotaCalibrationRequest,
     QuotaSnapshotIn,
@@ -116,9 +118,11 @@ from .models import (
     TaskBundleCreateRequest,
     TaskBundleUpdateRequest,
 )
-from .pricing import PricingEngine
+from .pricing import PricingEngine, validate_pricing_models
+from .pricing_scanner import build_pricing_audit, list_scan_reports, run_pricing_scan
 from .provider_directory import export_provider_directory_summary
 from .quota_advice import build_quota_advice
+from .runtime_logging import build_uvicorn_log_config, log_event, log_exception, setup_runtime_logging
 from .sse import SSEBroadcaster
 from .work_ledger import WorkLedgerService, create_work_ledger_router
 
@@ -158,6 +162,7 @@ def create_app(
     evidence_token = str(server_cfg.get("evidence_token") or "").strip()
     allow_l4_evidence = bool(server_cfg.get("allow_l4_evidence", True))
 
+    pricing_cfg = cfg.get("pricing") or {}
     pricing = PricingEngine(data_dir)
     # P0-2 frozen startup order: load & sync accounts BEFORE startup migrations/recompute
     db = UsageDatabase(
@@ -165,6 +170,7 @@ def create_app(
         timezone_name=tz_name,
         pricing=pricing,
         accounts_cfg=cfg.get("accounts") if "accounts" in cfg else None,
+        auto_recompute_on_pricing_change=bool(pricing_cfg.get("auto_recompute_on_pricing_change", False)),
     )
     aggregator = UsageAggregator(
         db,
@@ -207,12 +213,23 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        broadcaster.bind_loop(asyncio.get_running_loop())
+        loop = asyncio.get_running_loop()
+        broadcaster.bind_loop(loop)
+
+        def _loop_exception_handler(_loop, context: dict[str, Any]) -> None:
+            exc = context.get("exception")
+            msg = str(context.get("message") or "Unhandled asyncio loop exception")
+            if exc is not None:
+                log_exception(f"[asyncio] {msg}", exc)
+            else:
+                log_event(f"[asyncio] {msg}", level=40)
+
+        loop.set_exception_handler(_loop_exception_handler)
         if enable_collectors:
             try:
                 _get_work_ledger()
             except Exception as exc:
-                print(f"[agent-usage-hub] work_ledger init warning: {exc}")
+                log_exception("[agent-usage-hub] work_ledger init warning", exc)
             try:
                 from .collector_manager import CollectorManager
 
@@ -220,10 +237,11 @@ def create_app(
                 mgr.start()
                 collector_manager_holder["mgr"] = mgr
             except Exception as exc:
-                print(f"[agent-usage-hub] collector start warning: {exc}")
+                log_exception("[agent-usage-hub] collector start warning", exc)
         try:
             yield
         finally:
+            log_event(f"[agent-usage-hub] shutdown starting (pid={os.getpid()})")
             mgr = collector_manager_holder.get("mgr")
             if mgr is not None:
                 mgr.stop()
@@ -439,13 +457,25 @@ def create_app(
             raise HTTPException(status_code=401, detail="Unauthorized ingest token")
 
     @app.get("/api/v1/health")
-    def health() -> dict[str, Any]:
+    async def health() -> dict[str, Any]:
+        # Strictly non-blocking event-loop handler: zero SQLite I/O, zero external CLI calls.
+        # Unauthenticated endpoint: never expose raw external error prose (include_error_detail=False).
+        mgr = collector_manager_holder.get("mgr")
+        collector_alive = mgr.is_collector_alive() if (mgr is not None and hasattr(mgr, "is_collector_alive")) else None
+        probe_status = {}
+        if mgr is not None and hasattr(mgr, "get_quota_probe_status"):
+            try:
+                probe_status = mgr.get_quota_probe_status(include_error_detail=False)
+            except TypeError:
+                probe_status = mgr.get_quota_probe_status()
         return {
             "ok": True,
             "server_time": format_utc(datetime.now(timezone.utc)),
             "sse_clients": broadcaster.subscriber_count(),
             "auth_required": bool(access_token),
             "data_version": db.data_version,
+            "collector_alive": collector_alive,
+            "quota_probe_status": probe_status,
         }
 
     @app.get("/api/v1/auth/status")
@@ -749,9 +779,10 @@ def create_app(
             bundle_meta = db.get_task_bundle(req.bundle_id)
             if not bundle_meta:
                 raise HTTPException(status_code=404, detail="Task bundle not found")
-            if not tids:
+            # Omitted fields inherit the saved bundle. Empty values clear it for this preview.
+            if "task_ids" not in req.model_fields_set:
                 tids = list(bundle_meta["task_ids"])
-            if not kw:
+            if "keyword_query" not in req.model_fields_set:
                 kw = bundle_meta["keyword_query"]
             if excl is None:
                 excl = bundle_meta.get("exclude_task_ids")
@@ -810,7 +841,15 @@ def create_app(
         start_date: str | None = Query(default=None),
         end_date: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        return aggregator.get_quotas_and_costs(start_date=start_date, end_date=end_date)
+        payload = aggregator.get_quotas_and_costs(start_date=start_date, end_date=end_date)
+        mgr = collector_manager_holder.get("mgr")
+        if mgr is not None and hasattr(mgr, "get_quota_probe_status"):
+            try:
+                probe = mgr.get_quota_probe_status(include_error_detail=True)
+            except TypeError:
+                probe = mgr.get_quota_probe_status()
+            payload = {**payload, "external_cli_status": probe}
+        return payload
 
     @app.get("/api/v1/quotas/advice", dependencies=[Depends(verify_read_auth)])
     def quotas_advice(
@@ -855,13 +894,87 @@ def create_app(
         broadcaster.publish("update", {"kind": "quota_calibrated", "account_id": req.account_id, "ts": now_s})
         return {"ok": True, **stats}
 
+    @app.get("/api/v1/pricing/audit", dependencies=[Depends(verify_read_auth)])
+    def pricing_audit(
+        lookahead_days: int = Query(default=45, ge=1, le=365),
+        active_lookback_days: int = Query(default=30, ge=1, le=3650),
+    ) -> dict[str, Any]:
+        return build_pricing_audit(
+            db,
+            pricing,
+            data_dir,
+            lookahead_days=lookahead_days,
+            active_lookback_days=active_lookback_days,
+        )
+
+    @app.get("/api/v1/pricing/scans", dependencies=[Depends(verify_read_auth)])
+    def pricing_scans(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+        return list_scan_reports(data_dir, limit=limit)
+
+    @app.post("/api/v1/pricing/scan", dependencies=[Depends(verify_read_auth), Depends(verify_write_csrf)])
+    def trigger_pricing_scan(req: PricingScanRequest) -> dict[str, Any]:
+        report = run_pricing_scan(
+            db,
+            pricing,
+            data_dir,
+            vendors=req.vendors,
+            lookahead_days=req.lookahead_days,
+            timeout_seconds=req.timeout_seconds,
+            save_report=req.save_report,
+        )
+        return {"ok": True, **report}
+
+    @app.post("/api/v1/pricing/recompute", dependencies=[Depends(verify_read_auth), Depends(verify_write_csrf)])
+    def recompute_pricing(req: PricingRecomputeRequest) -> dict[str, Any]:
+        if req.dry_run:
+            preview = db.preview_recompute_costs(
+                start_utc=req.start_utc,
+                end_utc=req.end_utc,
+                models=req.models,
+                accounts=req.accounts,
+            )
+            return {"ok": True, "dry_run": True, **preview}
+        result = db.recompute_costs(
+            start_utc=req.start_utc,
+            end_utc=req.end_utc,
+            models=req.models,
+            accounts=req.accounts,
+            only_changed=req.only_changed,
+            update_pricing_hash=True,
+        )
+        broadcaster.publish("update", {"kind": "pricing_recomputed", "ts": format_utc(datetime.now(timezone.utc))})
+        return {"ok": True, "dry_run": False, **result}
+
     @app.post("/api/v1/pricing", dependencies=[Depends(verify_read_auth), Depends(verify_write_csrf)])
     def update_pricing(req: PricingUpdateRequest) -> dict[str, Any]:
+        validation_errors = validate_pricing_models(req.models)
+        if validation_errors:
+            raise HTTPException(status_code=400, detail="费率配置校验失败: " + "; ".join(validation_errors[:5]))
         with db._write_lock:
             backup_text = pricing.pricing_path.read_text(encoding="utf-8") if pricing.pricing_path.exists() else None
+            if req.dry_run:
+                try:
+                    pricing.save(req.models, exchange_rate=req.exchange_rate_cny_per_usd)
+                    preview = db.preview_recompute_costs(start_utc=req.start_utc, end_utc=req.end_utc)
+                finally:
+                    if backup_text is not None:
+                        pricing.pricing_path.write_text(backup_text, encoding="utf-8")
+                        pricing.reload()
+                return {"ok": True, "dry_run": True, "recomputed_events": 0, "preview": preview}
             try:
                 pricing.save(req.models, exchange_rate=req.exchange_rate_cny_per_usd)
-                recomputed = db.recompute_all_costs()
+                if not req.recompute_history:
+                    recomputed = 0
+                elif req.start_utc or req.end_utc or req.only_changed:
+                    res = db.recompute_costs(
+                        start_utc=req.start_utc,
+                        end_utc=req.end_utc,
+                        only_changed=req.only_changed,
+                        update_pricing_hash=(not req.start_utc and not req.end_utc),
+                    )
+                    recomputed = int(res["updated_events"])
+                else:
+                    recomputed = db.recompute_all_costs()
             except Exception as exc:
                 if backup_text is not None:
                     pricing.pricing_path.write_text(backup_text, encoding="utf-8")
@@ -967,7 +1080,16 @@ def create_app(
         mgr = collector_manager_holder.get("mgr")
         if mgr is None:
             return {"ok": False, "message": "Collector manager not running"}
-        summary = mgr.sync_once(include_quotas=True)
+        summary = mgr.sync_once(include_quotas=False)
+        started_quota = mgr.trigger_quota_poll_async() if hasattr(mgr, "trigger_quota_poll_async") else False
+        summary["quota_poll_scheduled"] = started_quota
+        if hasattr(mgr, "get_quota_probe_status"):
+            try:
+                summary["quota_probe_status"] = mgr.get_quota_probe_status(include_error_detail=True)
+            except TypeError:
+                summary["quota_probe_status"] = mgr.get_quota_probe_status()
+        else:
+            summary["quota_probe_status"] = {}
         return {"ok": True, "summary": summary}
 
     @app.post("/api/v1/sync/backfill_all", dependencies=[Depends(verify_read_auth), Depends(verify_write_csrf)])
@@ -1164,7 +1286,6 @@ def main(argv: list[str] | None = None) -> None:
     import sys
     import tempfile
     import uvicorn
-    from .config import get_data_dir
 
     parser = argparse.ArgumentParser(description="Run Agent Usage Hub local server")
     parser.add_argument(
@@ -1175,16 +1296,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="", help="Override listen host (default: config server.host or 127.0.0.1)")
     parser.add_argument("--port", type=int, default=0, help="Override listen port (default: config server.port or 8787)")
     args = parser.parse_args(argv)
-
-    # Under pythonw.exe on Windows, stdout/stderr are None, which crashes uvicorn's tty checks
-    log_fh = None
-    if sys.stdout is None or sys.stderr is None:
-        log_path = get_data_dir() / "hub.log"
-        log_fh = open(log_path, "a", encoding="utf-8", buffering=1)
-        if sys.stdout is None:
-            sys.stdout = log_fh
-        if sys.stderr is None:
-            sys.stderr = log_fh
 
     if args.demo:
         from .demo_seed import seed_demo_app, write_demo_config
@@ -1204,17 +1315,19 @@ def main(argv: list[str] | None = None) -> None:
                         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as free_sock:
                             free_sock.bind((host, 0))
                             port = int(free_sock.getsockname()[1])
-            print(
-                f"[agent-usage-hub] Demo mode ready ({stats['tasks']} synthetic tasks, "
-                f"{stats['events']} events; real logs untouched) -> http://{host}:{port}/",
-                flush=True,
-            )
+            if sys.stdout is not None:
+                print(
+                    f"[agent-usage-hub] Demo mode ready ({stats['tasks']} synthetic tasks, "
+                    f"{stats['events']} events; real logs untouched) -> http://{host}:{port}/",
+                    flush=True,
+                )
+            use_colors = bool(sys.stdout is not None and hasattr(sys.stdout, "isatty") and sys.stdout.isatty())
             uvicorn.run(
                 app,
                 host=host,
                 port=port,
                 log_level="info",
-                use_colors=(log_fh is None),
+                use_colors=use_colors,
             )
         finally:
             if app is not None:
@@ -1230,20 +1343,34 @@ def main(argv: list[str] | None = None) -> None:
     host = args.host or str(srv.get("host") or "127.0.0.1")
     port = args.port or int(srv.get("port") or 8787)
 
-    # Avoid duplicate crash if another instance is already serving on the same port
+    # Check duplicate instance BEFORE opening rotating log files to avoid Windows handle contention.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.5)
         if s.connect_ex((host, port)) == 0:
-            print(f"[agent-usage-hub] Already listening on {host}:{port}; skipping duplicate start.")
+            if sys.stdout is not None:
+                print(f"[agent-usage-hub] Already listening on {host}:{port}; skipping duplicate start.")
             return
 
-    uvicorn.run(
-        create_app(enable_collectors=True),
-        host=host,
-        port=port,
-        log_level="info",
-        use_colors=(log_fh is None),
-    )
+    # Configure external rotating runtime/crash/fault logs before any startup work.
+    log_status = setup_runtime_logging(component="app.main", redirect_stdio=True)
+    use_colors = bool(not log_status.get("stdio_redirected") and sys.stdout is not None and sys.stdout.isatty())
+
+    log_event(f"[agent-usage-hub] Starting server host={host} port={port} pid={os.getpid()} log_dir={log_status.get('log_dir')}")
+    try:
+        uvicorn.run(
+            create_app(enable_collectors=True),
+            host=host,
+            port=port,
+            log_level="info",
+            log_config=build_uvicorn_log_config(use_colors=use_colors),
+            use_colors=use_colors,
+        )
+    except BaseException as exc:
+        if not isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            log_exception("[agent-usage-hub] Fatal server crash", exc)
+        raise
+    finally:
+        log_event(f"[agent-usage-hub] Server main() returned (pid={os.getpid()})")
 
 
 if __name__ == "__main__":

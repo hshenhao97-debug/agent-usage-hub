@@ -467,3 +467,209 @@ def test_end_to_end_incremental_budget(tmp_path):
     assert refreshed['totals']['total_equiv_micro'] == baseline['totals']['total_equiv_micro'] + 5
     print(f'incremental synthetic refresh: {elapsed:.3f}s (2001 events, 12002 JSONL rows)')
     assert elapsed < 1
+
+
+@pytest.mark.parametrize('label,paths', [
+    ('切换到编写文档', []), ('check it', ['/sample/docs/index']),
+    ('请编写文档并输出使用手册', []), ('write a user guide', []),
+])
+def test_short_independent_detour_survives_fast_return_and_merge(run, label, paths):
+    snap = sequence(['refactor', label, 'refactor'])
+    snap['unified_turns'][ROOT][1]['paths'] = paths
+    snap['events'][1]['account_id'] = 'sub'
+    snap['accounts_by_id'] = {
+        'api': account('api', 'payg', credit_grants=[dict(grant_id='g', start=DAY, end=DAY, amount_usd=.000006)]),
+        'sub': account('sub', billing_periods=[dict(start=DAY, end=DAY, total_net=.000011)]),
+    }
+    result = run(snap)
+    assert [(s['work_id'], s['event_ids']) for s in result['segments']] == [
+        (A, ['e0']), (B, ['e1']), (A, ['e2'])]
+    t = result['totals']
+    assert [t['total_' + col] for col in engine.MONEY] == [15, 4, 6, 11]
+    merged = run(snap, overrides=[dict(op='merge_work', source_work_id=B, target_work_id=A)])
+    assert len(merged['work_items']) == 1
+    assert merged['event_finance'] == result['event_finance'] and merged['totals'] == t
+
+
+def test_cross_window_similarity_is_not_transitive(run):
+    labels = ['aurora lattice', 'aurora lattice basalt mineral', 'basalt mineral']
+    for order in (labels, labels[::-1], [labels[1], labels[2], labels[0]]):
+        tids = ['codex:x', 'claude:y', 'hanako:z']
+        snap = snapshot([event(str(i), tid) for i, tid in enumerate(tids)],
+                        turns={tid: [turn(label, 0)] for tid, label in zip(tids, order)})
+        out = run(snap)
+        topics = [w for w in out['work_items'] if w['work_id'].startswith('topic:')]
+        assert len(topics) == 1 and topics[0]['events_count'] == 2
+        assert str(order.index(labels[1])) in [eid for s in topics[0]['segments'] for eid in s['event_ids']]
+        assert sum(w['events_count'] for w in out['work_items']) == 3
+
+
+def test_explicit_orders_separate_cloned_titles_and_reunite_daily_followups(run):
+    template = '海港建设专项本周交付清单与校对要求 工单 '
+    tids = ['codex:one', 'claude:two', 'hanako:three', 'codex:child']
+    labels = [template + 'PORT-A2-01', template + 'PORT-A2-02',
+              'Ticket: PORT-A2-01 settlement receipts', template + 'PORT-A2-02']
+    snap = snapshot([event(str(i), t, day='2030-01-09' if i == 2 else DAY) for i, t in enumerate(tids)],
+                    tasks=[task(t, label, parent_task_id=tids[0] if i == 3 else None)
+                           for i, (t, label) in enumerate(zip(tids, labels))])
+    result = run(snap)
+    works = {w['name']: w for w in result['work_items']}
+    assert set(works) == {'工单 PORT-A2-01', '工单 PORT-A2-02'}
+    assert works['工单 PORT-A2-01']['events_count'] == 3
+    filtered = run(snap, start_date='2030-01-09')
+    assert filtered['work_items'][0]['work_id'] == works['工单 PORT-A2-01']['work_id']
+    merged = run(snap, overrides=[dict(op='merge_work', source_work_id=works['工单 PORT-A2-02']['work_id'],
+                                      target_work_id=works['工单 PORT-A2-01']['work_id'])])
+    assert len(merged['work_items']) == 1
+    assert merged['event_finance'] == result['event_finance'] and merged['totals'] == result['totals']
+
+
+@pytest.mark.parametrize('title', [
+    '工单 PORT-A2-01 与 PORT-A2-02', '参考工单 PORT-A2-01', '工单 #07', '工单 PORT-07',
+    '工单 PORT-A2-01 与工单 #03', '工单号：07',
+])
+def test_uncertain_orders_do_not_enter_similarity_clusters(run, title):
+    tids = ['codex:first', 'claude:second']
+    snap = snapshot([event(str(i), t) for i, t in enumerate(tids)],
+                    tasks=[task(t, title + ' 延期申请材料交接清单') for t in tids])
+    result = run(snap)
+    assert [w['work_id'] for w in result['work_items']] == [PENDING]
+
+
+def test_shared_workspace_cannot_group_unrelated_titles(run):
+    tasks = [task(t, label, workspace_path='/sample/harbour/container/shipping', project_name='port expansion')
+             for t, label in [('codex:first', '报表'), ('claude:second', '调研')]]
+    result = run(snapshot([event(str(i), t['task_id']) for i, t in enumerate(tasks)], tasks=tasks))
+    assert [w['work_id'] for w in result['work_items']] == [PENDING]
+
+
+def test_order_change_and_quick_return_preserve_overrides_and_heartbeat(run):
+    a, b = '工单 PORT-A2-01', '工单 PORT-A2-02'
+    snap = sequence([a, b, a, '继续\n工单 PORT-A2-02', '<heartbeat>', 'continue'])
+    snap['tasks_by_id'][ROOT]['title'] = a
+    result = run(snap)
+    assert [(s['evidence']['matched_anchor'], s['event_ids']) for s in result['segments']] == [
+        ('ticket:PORT-A2-01', ['e0']), ('ticket:PORT-A2-02', ['e1']),
+        ('ticket:PORT-A2-01', ['e2', 'e3']), ('heartbeat:turn', ['e4']), ('ticket:PORT-A2-01', ['e5'])]
+    pinned = run(snap, pin_rules=[dict(keyword='PORT-A2-01', target_work_id='manual')])
+    assert {w['work_id'] for w in pinned['work_items']} == {'manual', HEARTBEAT}
+
+
+@pytest.mark.parametrize('left,right', [
+    ({'project_name': '南港'}, {'project_name': '北湾'}),
+    ({'workspace_path': '/mnt/west'}, {'workspace_path': '/mnt/east'}),
+    ({'project_name': '建造', 'workspace_path': '/mnt/x'},
+     {'project_name': '建造', 'workspace_path': '/mnt/y'}),
+    ({'project_name': '计划一组'}, {}),
+])
+def test_scoped_order_and_unregistered_topics_do_not_cross_projects(run, left, right):
+    ids = ['codex:port', 'claude:quay']
+    for title in ['工单 OPS-B3-011 竣工', '竣工资料同一版式移交清单']:
+        snap = snapshot([event(str(i), tid) for i, tid in enumerate(ids)],
+                        tasks=[task(t, title, **meta) for t, meta in zip(ids, [left, right])])
+        for use_turn in (False, True):
+            if use_turn:
+                snap['unified_turns'] = {t: [turn(title, 0)] for t in ids}
+            out = run(snap)
+            assert all(w['work_id'] == PENDING or len(w['segments']) == 1 for w in out['work_items'])
+
+
+@pytest.mark.parametrize('left,right', [
+    ('新安园区', '平山基地'), ('兴达新材', '远翔实业'),
+])
+def test_generic_suffix_with_different_subjects_is_not_corroboration(run, left, right):
+    tail = '运输合同补差凭证整理归档及年度汇总'
+    ids = ['codex:first', 'claude:second']
+    snap = snapshot([event(str(i), t) for i, t in enumerate(ids)],
+                    tasks=[task(t, prefix + tail) for t, prefix in zip(ids, [left, right])])
+    assert [w['work_id'] for w in run(snap)['work_items']] == [PENDING]
+
+
+def test_named_sites_scope_order_without_workspace_metadata(run):
+    ids = ['codex:first', 'claude:second']
+    snap = snapshot([event(str(i), t) for i, t in enumerate(ids)],
+                    tasks=[task(t, prefix + ' 工单 OPS-B3-011') for t, prefix in zip(ids, ['新安园区', '平山基地'])])
+    assert len(run(snap)['work_items']) == 2
+
+
+def test_order_extensions_stay_complete_and_followups_ignore_subject_changes(run):
+    titles = ['工单 OPS-B3-011.21 核算', '工单 OPS-B3-011.22', '工单 OPS-B3-011/21',
+              '工单 OPS-B3-011', 'Ticket OPS-B3-011.21 closure']
+    tasks = [task('codex:' + str(i), title, project_name='迭代',
+                  workspace_path='D:/Ship/' if i else r'd:\ship') for i, title in enumerate(titles)]
+    snap = snapshot([event(str(i), t['task_id'], day=DAY if i < 4 else '2030-01-09')
+                     for i, t in enumerate(tasks)], tasks=tasks)
+    items = run(snap)['work_items']
+    assert sorted(w['events_count'] for w in items) == [1, 1, 1, 2]
+    assert next(w['name'] for w in items if w['events_count'] == 2).endswith('OPS-B3-011.21')
+
+
+@pytest.mark.parametrize('suffix', ['.2-z', ':ab', '+v3', '~4', '.ABC12345678901234567890'])
+def test_unsupported_order_extension_never_becomes_base_order(suffix):
+    assert engine._order_hint('工单 OPS-B3-011' + suffix) == ''
+
+
+@pytest.mark.parametrize('in_turn', [False, True])
+@pytest.mark.parametrize('label', ['项目：', 'Project: ', '项目名称='])
+def test_order_scope_precedes_generic_class_for_title_and_heading(run, in_turn, label):
+    titles = ['工单 QA-Z8-102 单元测试 ' + label + '东林',
+              label + '北台 工单 QA-Z8-102 单元测试',
+              label + '东林 工单 QA-Z8-103 单元测试',
+              label + '东林 Ticket QA-Z8-102 documentation']
+    tasks = [task('codex:' + str(i), '?' if in_turn else title, workspace_path='/demo/src')
+             for i, title in enumerate(titles)]
+    turns = {t['task_id']: [turn(title, 0, ['/demo/src'])] for t, title in zip(tasks, titles)} if in_turn else {}
+    snap = snapshot([event(str(i), t['task_id']) for i, t in enumerate(tasks)], tasks=tasks, turns=turns)
+    out = run(snap)
+    work = {s['first_event_id']: s['work_id'] for s in out['segments']}
+    assert all(w.startswith('ticket:') for w in work.values())
+    assert len(set(work.values())) == 3 and work['0'] == work['3']
+
+
+@pytest.mark.parametrize('title', ['工单 QA-Z8-102 和 #13', '＃ 12 / 工单 QA-Z8-102',
+                                   '工单 QA-Z8-102 项目：A 项目：B', '工单 QA-Z8-102 与 QA-Z8-103'])
+def test_conflicts_do_not_fall_back_to_category_or_similarity(run, title):
+    tids = ['codex:x', 'claude:y']
+    snap = snapshot([event(str(i), t) for i, t in enumerate(tids)],
+                    tasks=[task(t, title + ' 单元测试', workspace_path='/module/src') for t in tids],
+                    turns={t: [turn('refactor', 0)] for t in tids})
+    assert [w['work_id'] for w in run(snap)['work_items']] == [PENDING]
+    pinned = run(snap, pin_rules=[dict(keyword='QA-Z8-102', target_work_id='curated')])
+    assert [w['work_id'] for w in pinned['work_items']] == ['curated']
+
+
+def test_project_metadata_conflict_and_scoped_category_stay_pending(run):
+    tids = ['codex:x', 'claude:y', 'hanako:z']
+    snap = snapshot([event(str(i), t) for i, t in enumerate(tids)],
+                    tasks=[task(t, '单元测试', project_name=p) for t, p in zip(tids, ('甲', '乙', '丙'))],
+                    turns={tids[2]: [turn('工单 QA-Z8-102 项目：丁', 0)]})
+    result = run(snap)
+    assert [w['work_id'] for w in result['work_items']] == [PENDING]
+    assert {s['evidence']['matched_anchor'] for s in result['segments']} == {'category:' + A, 'ambiguous order'}
+
+
+def test_ticket_continuation_preserves_order_and_ignores_quoted_lines(run):
+    snap = sequence(['项目：东林 工单 QA-Z8-102', '单元测试', '核验\n项目：北台 工单 QA-Z8-112'])
+    snap['unified_turns'][ROOT][1]['paths'] = ['/shared/src']
+    result = run(snap)
+    assert [w['name'] for w in result['work_items']] == ['东林 · 工单 QA-Z8-102']
+
+
+def test_consistent_structured_project_and_label_match_and_custom_catalog_survives(tmp_path, run):
+    tasks = [task('codex:first', '工单 QA-Z8-102', project_name='东林'),
+             task('codex:second', '项目：东林 工单 QA-Z8-102'),
+             task('codex:other', '维护设备', project_name='东林')]
+    (tmp_path / 'work_catalog.yaml').write_text(
+        'work_items:\n  - work_id: local\n    content_patterns: [维护设备]\n', encoding='utf-8')
+    result = run(snapshot([event(str(i), t['task_id']) for i, t in enumerate(tasks)], tasks=tasks))
+    assert {w['name']: w['events_count'] for w in result['work_items']} == {'东林 · 工单 QA-Z8-102': 2, 'local': 1}
+
+
+def test_unset_project_placeholder_and_first_heading_conflict(run):
+    tasks = [task('codex:first', '工单 QA-Z8-102 项目：东林', project_name='未归类工作区'),
+             task('codex:other', '工单 QA-Z8-102', project_name='东林')]
+    snap = snapshot([event(str(i), t['task_id']) for i, t in enumerate(tasks)], tasks=tasks,
+                    turns={tasks[1]['task_id']: [turn('工单 QA-Z8-103 单元测试', 0)]})
+    out = run(snap)
+    assert {w['work_id'] for w in out['work_items'] if not w['work_id'].startswith('ticket:')} == {PENDING}
+    assert {w['name'] for w in out['work_items']} == {'东林 · 工单 QA-Z8-102', 'Unclassified'}

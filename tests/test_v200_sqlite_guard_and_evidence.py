@@ -879,21 +879,26 @@ def test_kimi_code_raw_percent_not_clamped_and_strict_reset(tmp_path: Path, monk
 def test_kimi_code_valid_percent_stable_and_reset_parsed(tmp_path: Path, monkeypatch):
     _isolate_quota_env(tmp_path, monkeypatch)
     monkeypatch.setenv("KIMI_CODE_TOKEN", "synthetic-token")
+    future_reset = (datetime.now(timezone.utc) + timedelta(days=7)).replace(microsecond=0)
+    reset_in = future_reset.strftime("%Y-%m-%dT%H:%M:%SZ")
+    reset_expected = future_reset.strftime("%Y-%m-%dT%H:%M:%S.000Z")
     cfg = {"accounts": [{"account_id": "kimi-code-sub", "quota_source": "kimi_code_api"}]}
     poller = QuotaPoller(cfg)
     poller._client = _FakeClient(
-        {"usage": {"limit": 100.0, "used": 87.0, "remaining": 13.0, "resetTime": "2026-12-20T00:00:00Z"}}
+        {"usage": {"limit": 100.0, "used": 87.0, "remaining": 13.0, "resetTime": reset_in}}
     )
     snaps, _statuses = poller.poll_all_with_status()
     s = [x for x in snaps if x.window_name == "7d_weekly"][0]
     assert s.used_value == 87.0 and s.remaining_value == 13.0
-    assert s.resets_at == "2026-12-20T00:00:00.000Z"
+    assert s.resets_at == reset_expected
     assert "evidence_state" not in s.extra
     poller.close()
 
 
 def test_antigravity_cli_raw_fraction_not_clamped(tmp_path: Path, monkeypatch):
     _isolate_quota_env(tmp_path, monkeypatch)
+    future_reset = (datetime.now(timezone.utc) + timedelta(days=7)).replace(microsecond=0)
+    reset_in = future_reset.strftime("%Y-%m-%dT%H:%M:%SZ")
     cfg = {"accounts": [{"account_id": "antigravity-plan", "quota_source": "antigravity_waterline"}]}
     poller = QuotaPoller(cfg)
     monkeypatch.setattr(poller, "_find_agy_binary", lambda: "synthetic-agy")
@@ -909,7 +914,7 @@ def test_antigravity_cli_raw_fraction_not_clamped(tmp_path: Path, monkeypatch):
                                 "id": "gemini-weekly",
                                 "window": "weekly",
                                 "remaining_fraction": 1.5,
-                                "reset_time": "2026-12-20T00:00:00Z",
+                                "reset_time": reset_in,
                                 "description": "synthetic bucket",
                             }
                         ],
@@ -936,6 +941,8 @@ def test_antigravity_cli_raw_fraction_not_clamped(tmp_path: Path, monkeypatch):
 
 def test_antigravity_cli_valid_fraction_stable(tmp_path: Path, monkeypatch):
     _isolate_quota_env(tmp_path, monkeypatch)
+    future_reset = (datetime.now(timezone.utc) + timedelta(days=7)).replace(microsecond=0)
+    reset_in = future_reset.strftime("%Y-%m-%dT%H:%M:%SZ")
     cfg = {"accounts": [{"account_id": "antigravity-plan", "quota_source": "antigravity_waterline"}]}
     poller = QuotaPoller(cfg)
     monkeypatch.setattr(poller, "_find_agy_binary", lambda: "synthetic-agy")
@@ -951,7 +958,7 @@ def test_antigravity_cli_valid_fraction_stable(tmp_path: Path, monkeypatch):
                                 "id": "gemini-weekly",
                                 "window": "weekly",
                                 "remaining_fraction": 0.13,
-                                "reset_time": "2026-12-20T00:00:00Z",
+                                "reset_time": reset_in,
                                 "description": "synthetic bucket",
                             }
                         ],

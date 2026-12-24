@@ -201,7 +201,8 @@ class Slice:
 
 
 class Timeline:
-    def __init__(self, slices):
+    def __init__(self, slices, scope):
+        self.scope = scope
         self.slices = slices
         self.starts = [s.start for s in slices]
         self.cuts = {}
@@ -255,10 +256,162 @@ class Timeline:
         self.cuts[cut] = after or self.cuts.get(cut)
 
 
+_PIVOT = re.compile(r'\b(?:switch to|new topic|separate task)\b|换个事|切换到|另一个(?:任务|项目)|另起一项', re.I)
+_ACTION = re.compile(r'编写|撰写|生成|导出|交付|提交|修复|核验|制作|重算|起草|'
+                     r'\b(?:write|draft|generate|export|deliver|submit|fix|verify|create|recalculate)\b', re.I)
+
+
+# A dispatch template often contributes more shared terms than the actual subject.
+# Accept explicit, numbered work orders only. Bare build numbers and project codes
+# are not identifiers. Never pick the first code in a comparison or a summary.
+_ORDER = re.compile(r'工单|派单|任务单|任务编号|任务号|\b(?:ticket|work[ -]order)\b', re.I)
+_CODE = re.compile(r'(?<![a-zA-Z0-9_./-])[A-Z][A-Z0-9]{1,15}(?:[-_][A-Z0-9]{1,16}){1,6}'
+                   r'(?:[./][A-Za-z0-9]{1,16}){0,4}(?=$|[\s,，。；;：（）()【】\[\]、…]|[.](?=\s|$))')
+_REFERENCE = re.compile(r'(?:参考|引用|关联|对比|比较|合并|查看|涉及|see|related)\s*$', re.I)
+
+
+def _order_hint(text):
+    """Return a strong order code, '' for ambiguous evidence, or None for ordinary text."""
+    marker = _ORDER.search(text)
+    # A second short reference can occur without another 'ticket' label.
+    if re.search(r'[#＃]\s*[0-9]+', text):
+        return ''
+    if not marker:
+        return None
+    if _ORDER.search(text, marker.end()):
+        return ''
+    codes = [m for m in _CODE.finditer(text) if any(c.isdigit() for c in m[0])]
+    if not codes:
+        # A malformed or unsupported suffix must not be silently discarded
+        # and then merged by title similarity.
+        return ''
+    code = codes[0]
+    if (len({m[0] for m in codes}) != 1 or code.start() < marker.end()
+            or len(re.split('[-_]', code[0])) < 3 or _REFERENCE.search(text[:marker.start()])
+            or not re.fullmatch(r'(?:号|编号|单号|ID)?[\s:：#【\[]*', text[marker.end():code.start()], re.I)):
+        return ''
+    return code[0]
+
+
+# Scope the complete window conservatively. Conflicting named projects cannot
+# be resolved by choosing the first match or by a generic catalog category.
+_PROJECT = re.compile(r'(?:项目(?:名称)?|\bproject)\s*[:：=]\s*([^\s,，;；。|、)\]】）]+)', re.I)
+_SITE_TYPE = re.compile(r".(?:项目|园区|基地|电站|公司|厂|矿)")
+_SITE_QUALIFIER = re.compile(
+    r"(?:[（(].+[)）]|(?:项目|园区|基地|电站|公司|厂|矿)|"
+    r"[\w./-]{1,12}(?:分区|片区|区|标段|地块|厂房|车间|园)|"
+    r"[A-Za-z0-9]{1,3}|"
+    r"[东西南北中上下左右前后第甲乙丙丁一二三四五六七八九十百零〇两期区A-Za-z0-9#＃./-]{0,16}"
+    r"(?:期|区|标段|地块|号楼|段|组|线|号|座|单元|井|场|号机组|期工程|分区|号车间|号线|期[A-Za-z0-9]+区))"
+)
+
+
+def _site_name(text: str, *, labelled=False) -> str:
+    """Read the whole site with its qualifiers, stopping before the order.
+
+    Keep the same spelling for a compact B2 action and the unedited heading.
+    Parentheses inside a name belong to that name, unlike a closing wrapper.
+    """
+    prefix = _ORDER.split(text, 1)[0].strip().lstrip("[【")
+    prefix = re.split(r"[,，;；。|、\]】]", prefix, 1)[0]
+    prefix = re.sub(r"[（(][^()（）\n]{1,48}[)）]", lambda m: "".join(m[0].split()), prefix)
+    words = prefix.split()
+    if not words:
+        return ""
+    name = words[0]
+    for word in words[1:]:
+        if not _SITE_QUALIFIER.fullmatch(word):
+            break
+        name += word
+    if name.endswith((")", "）")) and not any(c in name for c in "(（"):
+        name = name[:-1]
+    return name if labelled or _SITE_TYPE.search(name) else ""
+
+
+def _project_value(match):
+    # Preserve the original one-token contract for plain labels and only
+    # extend it when a phase, zone or bracketed part follows the name.
+    raw = match[1]
+    rest = match.string[match.end(1):match.end(1) + 100]
+    if rest.startswith((")", "）")) and not any(c in raw for c in "(（"):
+        return raw
+    name = _site_name(raw + rest, labelled=True)
+    # The marker can touch the project after CJK compaction. Only
+    # detach it when followed by an actual code, never in a name alone.
+    if (name and raw.startswith(name) and _ORDER.fullmatch(raw[len(name):])
+            and re.match(r"[\s:：#【\[]*[A-Z0-9]+[-_][A-Z0-9]+", rest, re.I)):
+        return name
+    return name if name.startswith(raw) else raw
+
+
+def _scope(task, headings=()):
+    project = (task.get('project_name') or '').strip().casefold()
+    path = (task.get('workspace_path') or '').strip().replace('\\', '/').rstrip('/')
+    if re.match(r'^[a-z]:/', path, re.I):
+        path = path.casefold()
+    title = task.get('title') or ''
+    labels = set()
+    for index, text in enumerate((title, *headings)):
+        explicit = {_project_value(m).casefold() for m in _PROJECT.finditer(text)}
+        labels.update(explicit)
+        if explicit:
+            continue
+        # A B2 label can push a leading site into the action half. Retain
+        # independent heading evidence even when only one sibling was renamed.
+        # Do not turn incidental sites in ordinary follow-ups into project switches.
+        if index and not _ORDER.search(text):
+            continue
+        parts = text.split(' · ', 1) if _ORDER.search(text) else (text,)
+        for part in parts:
+            # Read the entire first token, including phase, zone and internal
+            # hyphens. The naming engine may have removed the space before 工单.
+            if site := _site_name(part):
+                labels.add(site.casefold())
+    if project and project != '未归类工作区':  # tasks.project_name schema default
+        compact = _site_name(project, labelled=True)
+        labels.add(compact if compact == ''.join(project.split()) else project)
+    return (next(iter(labels), ''), path) if len(labels) <= 1 else None
+
+
+def _order_match(code, scope):
+    key = json.dumps([scope, code], ensure_ascii=False) if any(scope) else code
+    return 'ticket:' + hashlib.sha256(key.encode()).hexdigest()[:24], 'ticket:' + code
+
+
+def _resolve(catalog, text, paths, scope, *, prior=None, title_match=None, first_turn=False):
+    """Use the same identity precedence for title and turn. Never infer an
+    order from a quoted line in the body. Pins and heartbeat routing are explicit."""
+    wid, hit = catalog.match(text, paths)
+    if hit.startswith('pin:'):
+        return wid, hit
+    if title_match and title_match[1].startswith('pin:'):
+        return title_match
+    code = _order_hint(text.partition('\n')[0])
+    if scope is None or code == '':
+        return PENDING, 'ambiguous order'
+    if code:
+        # On the first turn a disagreeing title is conflicting evidence.
+        # A later explicit order instead starts a fresh segment.
+        if first_turn:
+            title_hit = title_match[1]
+            if title_hit == 'ambiguous order' or (title_hit.startswith('ticket:') and title_hit != 'ticket:' + code):
+                return PENDING, 'ambiguous order'
+        return _order_match(code, scope)
+    if prior and (prior[1].startswith('ticket:') or prior[1] == 'ambiguous order'):
+        return prior
+    if wid == PENDING:
+        return prior or (wid, hit)
+    if any(scope) and catalog.shipped:
+        # A broad classification (e.g. engineering) is not a work identity.
+        return PENDING, 'category:' + wid
+    return wid, hit
+
+
 def _timeline(tid, task, turns, events, catalog):
     title = task.get('title') or ''
     meta = [v for v in (task.get('workspace_path'), task.get('project_name')) if v]
-    fallback, anchor = catalog.match(title, meta)
+    scope = _scope(task, (t['text'].partition('\n')[0] for t in turns))
+    fallback, anchor = _resolve(catalog, title, meta, scope)
     if not turns and HEART.search(title):
         fallback, anchor = HEARTBEAT, 'heartbeat:title'
     records = []
@@ -266,7 +419,7 @@ def _timeline(tid, task, turns, events, catalog):
              and e['event_id'].startswith('agy:')]
     steps.sort()
     step_numbers = [a for a, _ in steps]
-    current = fallback
+    current = fallback, anchor
     for turn in turns:
         text = turn['text']
         paths = turn.get('paths', [])
@@ -282,26 +435,30 @@ def _timeline(tid, task, turns, events, catalog):
         if turn.get('op_mode') == 'heartbeat' or turn.get('is_heartbeat') or HEART.search(text[:400]):
             wid, hit = HEARTBEAT, 'heartbeat:turn'
         else:
-            wid, hit = catalog.match(text, paths)
-            if anchor.startswith('pin:') and not hit.startswith('pin:'):
-                wid, hit = fallback, anchor
-            if wid == PENDING:
-                wid = fallback if current == HEARTBEAT else current
-                hit = anchor if wid == fallback else 'topic:continuation'
-        current = wid
+            prior = (fallback, anchor) if current[0] == HEARTBEAT else current
+            wid, hit = _resolve(catalog, text, paths, scope, prior=prior,
+                                title_match=(fallback, anchor), first_turn=not records)
+        current = wid, hit
         records.append((t, wid, hit, text, turn.get('locator', ''), ' '.join(paths), step))
     records.sort(key=lambda r: r[0])
     runs = [(wid, list(g)) for wid, g in groupby(records, key=lambda r: r[1])]
     slices = []
     for i, (wid, group) in enumerate(runs):
         t, _, hit, snippet, locator, _, step = group[0]
-        # Hysteresis: accept sustained evidence, a pivot cue or a separated new topic.
-        # A single transient detour bracketed by the old topic is absorbed retroactively.
+        if wid == PENDING:
+            # A run of adjacent pending turns is one slice. A weak first turn
+            # cannot mask a later conflict and re-enable similarity grouping.
+            hit = next((r[2] for r in group if r[2] == 'ambiguous order' or r[2].startswith('category:')), hit)
+        # Suppress an isolated mention only. A quick return must not erase an
+        # explicit detour or attach the returning work to that detour.
         if slices and wid != HEARTBEAT and slices[-1].work != HEARTBEAT and len(group) == 1:
             prior = runs[i-1][1][-1][0]
             sandwich = i+1 < len(runs) and runs[i+1][0] == slices[-1].work and runs[i+1][1][0][0]-t <= 180
-            pivot = re.search(r'\b(?:switch to|new topic)\b|换个事|切换到', snippet, re.I)
-            if sandwich or (t-prior < 180 and not pivot and not hit.startswith('path:')):
+            returning = i >= 2 and wid == runs[i-2][0] and slices[-1].work == runs[i-1][0]
+            independent = (hit.startswith(('path:', 'pin:', 'ticket:', 'category:')) or hit == 'ambiguous order'
+                           or _PIVOT.search(snippet)
+                           or (hit.startswith('entity:') and _ACTION.search(snippet)))
+            if not independent and not returning and (sandwich or t-prior < 180):
                 wid = slices[-1].work
         blob = [' '.join((r[3], r[5])) for r in group]
         if slices and slices[-1].work == wid:
@@ -312,7 +469,7 @@ def _timeline(tid, task, turns, events, catalog):
                                 turns=list(group), start_step=int(step) if step is not None else None))
     if not slices:
         slices = [Slice(tid, NEG_INF, fallback, anchor, title, '', [title, *meta])]
-    line = Timeline(slices)
+    line = Timeline(slices, scope)
     step_bounds = [s.start_step for s in slices]
     use_steps = steps and all(n is not None for n in step_bounds) and step_bounds == sorted(step_bounds)
     for e in events:
@@ -359,31 +516,48 @@ def _terms(text):
 def _cluster(timelines, parents):
     # Children already inherit a parent. They cannot independently corroborate a topic.
     docs = [s for tid, line in timelines.items() if tid not in parents
-            for s in line.slices if s.work == PENDING and s.events]
-    counts = [_terms(' '.join(s.evidence)[:3200]) for s in docs]
+            for s in line.slices if s.work == PENDING and s.events
+            and s.anchor != 'ambiguous order' and not s.anchor.startswith('category:')]
+    # A shared project directory alone cannot corroborate a shared task.
+    counts = [_terms((' '.join(s.evidence) if s.turns else s.snippet)[:3200]) for s in docs]
+    # A generic shared suffix is weak evidence if the subject of two titles
+    # differs. Turn-based matches continue to use the body evidence.
+    scopes = [timelines[s.tid].scope for s in docs]
+    subjects = [next(iter(c), '') if not s.turns else '' for s, c in zip(docs, counts)]
     df = Counter(term for c in counts for term in c)
-    postings, parent = defaultdict(list), list(range(len(docs)))
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
+    postings, groups, membership = defaultdict(list), defaultdict(list), {}
     for i, c in enumerate(counts):
         vec = {k: (1+math.log(v))*(1+math.log((1+len(docs))/(1+df[k]))) for k, v in c.items()
                if len(docs) < 10 or df[k] <= max(3, len(docs)*0.6)}
         norm = math.sqrt(sum(x*x for x in vec.values())) or 1
         dots, shared = Counter(), Counter()
         for k, x in vec.items():
-            for j, y in postings[k]:
+            for j, y in postings[scopes[i], k]:
+                if subjects[i] and subjects[j] and subjects[i] != subjects[j]:
+                    continue
                 dots[j] += x/norm*y
                 shared[j] += 1
-            postings[k].append((i, x/norm))
-        for j, score in dots.items():
-            if docs[i].tid != docs[j].tid and shared[j] >= 2 and score >= 0.38:
-                parent[root(i)] = root(j)
-    groups, names = defaultdict(list), {}
-    for i in range(len(docs)):
-        groups[root(i)].append(i)
+            postings[scopes[i], k].append((i, x/norm))
+        # Deterministic complete-link admission. A bridge window matching two
+        # subjects cannot pull mutually unrelated windows into the same group.
+        scores = {j: score for j, score in dots.items()
+                  if docs[i].tid != docs[j].tid and shared[j] >= 2 and score >= 0.38}
+        candidates = {membership[j] for j in scores}
+        eligible = [(min(scores[j] for j in groups[g]), -g) for g in candidates
+                    if all(j in scores for j in groups[g])]
+        group = -max(eligible)[1] if eligible else i
+        groups[group].append(i)
+        membership[i] = group
+    names = {}
+    for tid, line in timelines.items():
+        if tid in parents:
+            continue
+        if line.scope is None:
+            continue
+        project, _ = line.scope
+        for s in line.slices:
+            if s.anchor.startswith('ticket:'):
+                names[s.work] = ' · '.join(filter(None, (project, '工单 ' + s.anchor[7:])))
     for members in groups.values():
         if len(members) < 2:
             continue

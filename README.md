@@ -92,19 +92,27 @@ flowchart LR
 | **Antigravity** | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`, `conversation_summaries.db`, annotations | Deterministic content fingerprints + fork-ancestor chains; independent subagents strictly protected | Official `agy usage --json` CLI poll (90 s): `7d_gemini`, `5h_rolling`, `7d_claude` |
 | **Claude Code** | `~/.claude/projects/**/*.jsonl` | `requestId` streaming dedup; subagent log folding; cross-platform project-dir decoding | Honest local estimate (rolling 5 h / 7 d spend) |
 | **Kimi Work / Code** | Kimi Work `daimon` *(Kimi Desktop's storage directory name)* `sessions/`; `~/.kimi-code/sessions/**/wire.jsonl` | `usage.record` dedup; depth-bounded scandir; `state.json` session-ID mapping | Kimi Code OAuth → API `remaining`; automatic fallback to a long-lived API key on HTTP 401 |
-| **Hanako / OpenHanako** | `~/.hanako/usage-ledger.sqlite`, `session-manifest.db`, `task-runtime.sqlite`, live JSONL | `entry_order` / `requestId` dedup; SQLite + WAL signature skip | Provider balance APIs (Moonshot / DeepSeek) via local keys; budget estimates for the rest |
+| **Hanako / OpenHanako** | `~/.hanako/usage-ledger.sqlite`, `session-manifest.db`, `task-runtime.sqlite`, live JSONL | `entry_order` / `requestId` dedup; SQLite + WAL signature skip | Provider balance APIs (Moonshot / DeepSeek) via local keys; official Alibaba Bailian Token Plan CLI (`bl usage token-plan --output json`); budget estimates for the rest |
 | **Custom agents** | `POST /api/v1/ingest/batch` (Push Ingest) | Caller-supplied stable `event_id` | Caller-reported snapshots under a restricted schema |
 
-## Core capabilities (v2.0.3)
+## Core capabilities (v2.1.0)
 
+- **Flexible task bundling & cross-day accounting** — group scattered cross-day / multi-agent sessions into reusable **Task Bundles** by combining manual cross-search task selections with unified search rules (`AND` across spaces, `OR` via `|` / `,` / `;`, spanning title, task ID, project name, workspace path, and models used within the selected window). Bundles expand subagents to arbitrary depth, fold onto the highest selected ancestor, enforce exclusion precedence, clip events to the nearest active time window, count each event strictly once, and expose `selection_scope`, `match_source`, `match_evidence`, and `children` (with non-destructive preview clears for saved bundles).
 - **Five-bucket token accounting** — uncached input, cache read, cache write, output, and reasoning tokens per event, task, model, project, and day; cache savings and context-bloat curves included.
-- **Four-tier quota confidence & evidence arbitration** — every window is labeled `official`, `cli_calibrated`, `local_estimate`, or `unknown`. Reset-first arbitration distinguishes fixed-window resets from clock skew (`pending_reset`), rolling release, same-period drops (`suspect`), and cross-source conflicts > 25 pp (`contradicted`, retaining the last stable value with an alert); expired snapshots fall back to `unknown`.
-- **Read-only quota advice** — `GET /api/v1/quotas/advice` (Schema 2.0), MCP tool `get_quota_advice`, and CLI `advice`: pricing windows with next flip time, earliest valid FEFO credit expiry, cash-overflow risk, and generic recommendation ranking. Unknown, expired, conflicted, or exhausted (<= 2 %) pools never enter positive recommendations.
-- **WorkLedger L1–L4 with zero-error conservation** — sector → work item → session segment → opt-in redacted turn evidence. All money is integer micro-USD (scale 1,000,000) with deterministic largest-remainder allocation; `conservation_diff_micro == 0` across all four cost views. Overrides are idempotent (`expected_revision`, HTTP 409 on conflict); pin rules persist in the sidecar.
+- **Historical effective-period pricing & weekly rate scanner** — first-class UTC `[effective_from, effective_to)` `effective_periods` with dynamic off-peak multipliers, anti-retroactive startup guards (dry-run diffs plus explicit scoped `POST /api/v1/pricing/recompute`), and an optional SSRF-guarded weekly pricing & promo scanner (`scripts/pricing_weekly_scan.py`, `/api/v1/pricing/audit|scans|scan`).
+- **Four-tier quota confidence, official CLI probes & observation freshness** — every window is labeled `official`, `cli_calibrated`, `local_estimate`, or `unknown`. Supports official `agy usage --json` and Alibaba Bailian Token Plan `bl usage token-plan --output json` probes via single-flight background caching with graceful budget fallback. Reset-first arbitration distinguishes fixed-window resets, clock skew (`pending_reset`), rolling release, same-period drops (`suspect`), and cross-source conflicts > 25 pp (`contradicted`); expired snapshots fall back to `unknown`.
+- **Read-only quota advice** — `GET /api/v1/quotas/advice` (Schema 2.0), MCP tool `get_quota_advice`, and CLI `advice`: pricing windows with next flip time, earliest valid FEFO credit expiry, cash-overflow risk, raw `observed_at` / `observed_age_seconds` freshness metadata, and generic recommendation ranking. Unknown, expired, conflicted, or exhausted (<= 2 %) pools never enter positive recommendations.
+- **WorkLedger L1–L4 with zero-error conservation & ticket scoping** — sector → work item → session segment → opt-in redacted turn evidence. Supports cross-window explicit ticket grouping scoped by project, workspace, and site/phase qualifiers while preserving independently evidenced short work segments. All money is integer micro-USD (scale 1,000,000) with deterministic largest-remainder allocation; `conservation_diff_micro == 0` across all four cost views. Overrides are idempotent (`expected_revision`, HTTP 409 on conflict); pin rules persist in the sidecar.
 - **FEFO promo-credit ledger** — multiple subscription grants replayed first-expiring-first-out; each event splits into independent API cash, credit-covered, and subscription-equivalent value.
 - **Nine-dimension health diagnostics** — cache drift, context bloat, runtime overhead, model overkill, loop thrashing, slow latency, quota & sync health, cross-session duplicates, and unpriced-model fallbacks; each finding carries severity and estimated savings.
-- **SQLite WAL consistency guard** — live source reads use `mode=ro` + `query_only=ON` inside `BEGIN`/`ROLLBACK` snapshot transactions; torn JSONL lines never advance cursors; the work ledger runs under a process-level single-writer lease.
+- **Non-blocking runtime stability & WAL consistency guard** — pure-async `/api/v1/health`, external rotating & secret-redacted runtime/crash/fault logs (`%LOCALAPPDATA%\AgentUsageHub\logs` on Windows, `~/.local/state/agent-usage-hub/logs` on Linux/macOS), SQLite bad-connection eviction with safe shutdown drain, `mode=ro` + `query_only=ON` snapshot reads on live agent databases, and torn-line JSONL protection.
 - **Cost provenance & active duration** — `source_reported` / `rate_card` / `mixed_with_fallback` / `fallback_only` exposed per task (source-reported amounts including zero always win); 3-minute idle truncation with global interval union avoids double-counting concurrent parent/child focus time.
+
+### Flexible task bundling rules (at a glance)
+
+- **Unified matching**: The Tasks view, Task Bundle keywords, and separate historical backfills share one query grammar — spaces mean `AND` across title, task ID, project name, workspace path, and models invoked in range; `|`, `,`, `、`, or `;` split `OR` branches; platform-prefixed task IDs match literally.
+- **Arbitrary-depth folding with exclusions**: Manual picks and keyword matches union together while explicit exclusions always win. Enabling subagent inclusion expands parent-child chains until hitting an excluded branch (an independently matched or pinned descendant can still join). Multi-path matches fold onto the highest selected ancestor so every event is billed once.
+- **Time-window slicing**: Bundles default to all-time history and can switch to the Tasks view range (inclusive start/end dates in the hub timezone). Per-task time windows clip events cleanly; child tasks inherit the nearest ancestor's window unless explicitly overridden. API cash, promo credits, and subscription-equivalent amounts stay cleanly separated.
 
 ## More screenshots (synthetic demo data)
 
@@ -203,12 +211,13 @@ External batches cannot write internal collector cursors or spoof official (`exa
 ## Repository layout
 
 ```text
-backend/            FastAPI app, adapters, aggregator, billing kernel, diagnostics, WorkLedger, demo_seed
+backend/            FastAPI app, adapters, aggregator, billing kernel, diagnostics, pricing scanner, WorkLedger, demo_seed
 frontend/           React 18 + Vite + Tailwind + ECharts dashboard (built to frontend/dist)
 antigravity-plugin/ MCP App, MCP server, usage-hub CLI skill, deploy script
+scripts/            Standalone maintenance CLI utilities (weekly pricing & promo scanner)
 tests/              pytest suite + headless Playwright audits (synthetic fixtures)
 config.example.yaml Annotated configuration template
-pricing.default.yaml Default rate cards · PRICING.md sources & boundaries
+pricing.default.yaml Default rate cards (with effective_periods) · PRICING.md sources & boundaries
 ```
 
 ## Contributing & license

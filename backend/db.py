@@ -34,7 +34,7 @@ SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = OFF;
-PRAGMA busy_timeout = 5000;
+PRAGMA busy_timeout = 15000;
 
 CREATE TABLE IF NOT EXISTS agents (
     agent_id TEXT PRIMARY KEY,
@@ -453,11 +453,13 @@ class UsageDatabase:
         timezone_name: str = "Asia/Shanghai",
         pricing: PricingEngine | None = None,
         accounts_cfg: list[dict[str, Any]] | None = None,
+        auto_recompute_on_pricing_change: bool = False,
     ):
         self.data_dir = data_dir
         _, _, self.db_path = ensure_runtime_files(data_dir)
         self.timezone_name = timezone_name
         self.pricing = pricing or PricingEngine(data_dir)
+        self.auto_recompute_on_pricing_change = bool(auto_recompute_on_pricing_change)
         self._write_lock = threading.RLock()
         self._data_version = 1
         self._heartbeat_version = 1
@@ -551,27 +553,43 @@ class UsageDatabase:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("PRAGMA busy_timeout = 15000;")
         conn.execute("PRAGMA cache_size = -65536;")
         conn.execute("PRAGMA temp_store = MEMORY;")
         return conn
 
     def _get_pooled_read_conn(self) -> sqlite3.Connection:
-        conn = getattr(self._read_local, "conn", None)
-        if conn is not None:
-            return conn
-        conn = self._connect()
-        self._read_local.conn = conn
-        self._read_local.depth = 0
         with self._read_conns_lock:
+            if getattr(self, "_closed", False):
+                raise RuntimeError("UsageDatabase is closed")
+            conn = getattr(self._read_local, "conn", None)
+            if conn is not None:
+                return conn
+            conn = self._connect()
+            self._read_local.conn = conn
+            self._read_local.depth = 0
             self._read_conns.add(conn)
-        return conn
+            return conn
+
+    def _evict_read_conn(self, conn: sqlite3.Connection) -> None:
+        """Close and remove a poisoned or stale thread-local read connection."""
+        with self._read_conns_lock:
+            self._read_conns.discard(conn)
+        try:
+            conn.close()
+        except Exception:
+            pass
+        if getattr(self._read_local, "conn", None) is conn:
+            self._read_local.conn = None
+            self._read_local.depth = 0
 
     def close(self) -> None:
-        """Close all thread-local pooled read connections cleanly."""
-        with self._read_conns_lock:
-            conns = list(self._read_conns)
-            self._read_conns.clear()
+        """Mark database closed and close all thread-local pooled read connections cleanly."""
+        with self._write_lock:
+            self._closed = True
+            with self._read_conns_lock:
+                conns = list(self._read_conns)
+                self._read_conns.clear()
         for c in conns:
             try:
                 c.close()
@@ -589,30 +607,46 @@ class UsageDatabase:
             try:
                 # Explicit deferred read transaction pins a consistent WAL snapshot across multi-query endpoints
                 conn.execute("BEGIN")
-            except sqlite3.ProgrammingError:
-                # Pooled connection was closed externally; open a fresh one
-                self._read_local.conn = None
+            except (sqlite3.ProgrammingError, sqlite3.OperationalError, sqlite3.DatabaseError):
+                # Pooled connection was closed or poisoned after a transient disk I/O error; replace once if still open
+                self._evict_read_conn(conn)
                 conn = self._get_pooled_read_conn()
                 conn.execute("BEGIN")
             self._read_local.depth = 1
+            broken = False
             try:
                 yield conn
+            except (sqlite3.ProgrammingError, sqlite3.OperationalError, sqlite3.DatabaseError):
+                broken = True
+                raise
             finally:
                 self._read_local.depth = 0
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+                if broken:
+                    self._evict_read_conn(conn)
+                else:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        self._evict_read_conn(conn)
         else:
             self._read_local.depth = depth + 1
+            broken = False
             try:
                 yield conn
+            except (sqlite3.ProgrammingError, sqlite3.OperationalError, sqlite3.DatabaseError):
+                broken = True
+                raise
             finally:
-                self._read_local.depth = depth
+                if broken:
+                    self._evict_read_conn(conn)
+                else:
+                    self._read_local.depth = depth
 
     @contextmanager
     def write_conn(self) -> Iterator[sqlite3.Connection]:
         with self._write_lock:
+            if getattr(self, "_closed", False):
+                raise RuntimeError("UsageDatabase is closed")
             conn = self._connect()
             try:
                 # Lock before the first read in a read/modify/write transaction (also across instances).
@@ -658,7 +692,7 @@ class UsageDatabase:
                 conn.executescript(SCHEMA_SQL)
             # Additive upgrades only; keep the historical rollup primary keys intact.
             for table, declarations in {
-                'usage_events': ('pricing_model_id TEXT', 'pricing_version TEXT'),
+                'usage_events': ('pricing_model_id TEXT', 'pricing_version TEXT', 'pricing_period_id TEXT'),
                 'task_daily_rollup': ('fallback_tokens INTEGER NOT NULL DEFAULT 0',
                                       'fallback_cost_usd REAL NOT NULL DEFAULT 0.0',
                                       'source_reported_cost_usd REAL NOT NULL DEFAULT 0.0',
@@ -694,14 +728,53 @@ class UsageDatabase:
             self.cleanup_antigravity_fork_duplicates(ag_home=ag_home)
             self.set_cursor("hub:ag_fork_cleanup_v1", "done")
 
+        if self.get_cursor("hub:hanako_openai_cw_norm_v1") != "done":
+            with self.read_conn() as conn:
+                has_misbucketed = (
+                    conn.execute(
+                        """
+                        SELECT 1 FROM usage_events
+                        WHERE agent_id = 'hanako' AND provider = 'openai'
+                          AND cache_write > 0 AND input_uncached <= 16
+                          AND reported_cost_usd IS NULL
+                        LIMIT 1
+                        """
+                    ).fetchone()
+                    is not None
+                )
+            if has_misbucketed:
+                self.normalize_hanako_openai_cache_writes()
+            self.set_cursor("hub:hanako_openai_cw_norm_v1", "done")
+
         cur_hash = getattr(self.pricing, "config_sha256", "")
         stored_hash = self.get_cursor("hub:pricing_sha256")
         if cur_hash and stored_hash != cur_hash:
             with self.read_conn() as conn:
                 has_ev = conn.execute("SELECT 1 FROM usage_events LIMIT 1").fetchone() is not None
-            if has_ev and self.get_cursor('hub:v200_telemetry_v1') == 'done':
-                self.recompute_all_costs()
-            self.set_cursor("hub:pricing_sha256", cur_hash)
+            if has_ev and self.get_cursor("hub:v200_telemetry_v1") == "done":
+                preview = self.preview_recompute_costs()
+                if preview["changed_events"] == 0:
+                    self.set_cursor("hub:pricing_sha256", cur_hash)
+                    self.set_cursor("hub:pricing_pending_diff_json", "")
+                elif self.auto_recompute_on_pricing_change:
+                    self.recompute_costs(only_changed=True, update_pricing_hash=True)
+                else:
+                    pending_payload = {
+                        "detected_at": format_utc(datetime.now(timezone.utc)),
+                        "applied_pricing_sha256": stored_hash or "",
+                        "pending_pricing_sha256": cur_hash,
+                        "scanned_events": preview["scanned_events"],
+                        "changed_events": preview["changed_events"],
+                        "old_total_usd": preview["old_total_usd"],
+                        "new_total_usd": preview["new_total_usd"],
+                        "delta_usd": preview["delta_usd"],
+                        "delta_cny": preview["delta_cny"],
+                        "top_models": preview["by_model"][:10],
+                        "by_account": preview["by_account"][:10],
+                    }
+                    self.set_cursor("hub:pricing_pending_diff_json", json.dumps(pending_payload, ensure_ascii=False))
+            else:
+                self.set_cursor("hub:pricing_sha256", cur_hash)
 
         if self.data_dir is None and self.get_cursor("hub:codex_project_sync_v1") != "done":
             try:
@@ -1901,7 +1974,8 @@ class UsageDatabase:
                            error_message=ev.error_message[:500] if ev.error_message else None,
                            tool_names_json=tools_json, tool_calls_count=tools_cnt, reported_cost_usd=reported,
                            cost_usd=cost_usd, cost_source=cost_source, pricing_model_id=detail['pricing_model_id'],
-                           pricing_version=detail['pricing_version'], cache_savings_usd=savings_usd,
+                           pricing_version=detail['pricing_version'], pricing_period_id=detail['pricing_period_id'],
+                           cache_savings_usd=savings_usd,
                            pricing_tier=tier, occurred_at=occ_s, local_date=local_date, local_hour=local_hour)
                 old = conn.execute('SELECT * FROM usage_events WHERE event_id=?', (ev.event_id,)).fetchone()
                 if old is None:
@@ -1976,7 +2050,7 @@ class UsageDatabase:
                         if old['duration_ms'] is None and dur_ms is not None:
                             update['duration_quality'] = ev.duration_quality
                         if old['reported_cost_usd'] is None and row['reported_cost_usd'] is not None:
-                            for ck in ('reported_cost_usd', 'cost_usd', 'cost_source', 'cache_savings_usd', 'pricing_model_id', 'pricing_version'):
+                            for ck in ('reported_cost_usd', 'cost_usd', 'cost_source', 'cache_savings_usd', 'pricing_model_id', 'pricing_version', 'pricing_period_id'):
                                 update[ck] = row[ck]
                         update['tool_calls_count'] = max(old['tool_calls_count'], tools_cnt)
                         if old['tool_names_json'] == '[]':
@@ -2082,23 +2156,66 @@ class UsageDatabase:
             "inserted_quotas": inserted_quotas,
         }
 
-    def _reprice_in_conn(self, conn):
+    def _build_reprice_plan(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        start_utc: str | None = None,
+        end_utc: str | None = None,
+        models: list[str] | None = None,
+        accounts: list[str] | None = None,
+        only_changed: bool = False,
+    ) -> tuple[list[tuple[Any, ...]], dict[str, Any]]:
         from .adapters.antigravity import infer_antigravity_provider
 
+        clauses: list[str] = []
+        params: list[Any] = []
+        if start_utc:
+            clauses.append("occurred_at >= ?")
+            params.append(format_utc(parse_iso_utc(start_utc)))
+        if end_utc:
+            clauses.append("occurred_at < ?")
+            params.append(format_utc(parse_iso_utc(end_utc)))
+        if models:
+            norm_models = sorted({str(m).strip().lower() for m in models if str(m).strip()})
+            if norm_models:
+                ph = ",".join("?" for _ in norm_models)
+                clauses.append(f"(LOWER(model_canonical) IN ({ph}) OR LOWER(model_raw) IN ({ph}))")
+                params.extend(norm_models)
+                params.extend(norm_models)
+        if accounts:
+            norm_accts = sorted({str(a).strip() for a in accounts if str(a).strip()})
+            if norm_accts:
+                ph = ",".join("?" for _ in norm_accts)
+                clauses.append(f"account_id IN ({ph})")
+                params.extend(norm_accts)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = conn.execute(
-            """
+            f"""
             SELECT event_id, agent_id, account_id, provider, model_raw, model_canonical,
                    thinking_effort, context_window, input_uncached, cache_read, cache_write,
-                   output_total, reported_cost_usd, occurred_at
+                   output_total, reported_cost_usd, occurred_at, cost_usd, cost_source,
+                   cache_savings_usd, pricing_tier, pricing_model_id, pricing_version, pricing_period_id
             FROM usage_events
-            """
+            {where_sql}
+            """,
+            params,
         ).fetchall()
         known_accounts = set(self._accounts_by_id.keys()) | {
             str(row[0]) for row in conn.execute("SELECT account_id FROM accounts").fetchall()
         }
-        updates = []
+
+        updates: list[tuple[Any, ...]] = []
+        old_total_usd = 0.0
+        new_total_usd = 0.0
+        changed_events = 0
+        skipped_reported = 0
+        by_model: dict[str, dict[str, Any]] = {}
+        by_account: dict[str, dict[str, Any]] = {}
+
         for r in rows:
-            raw = r['model_raw'] if r['model_raw'] not in ('unknown', '', None) else r['model_canonical']
+            raw = r["model_raw"] if r["model_raw"] not in ("unknown", "", None) else r["model_canonical"]
             canonical, inferred_effort = self.pricing.canonicalize_model(raw)
             effort = r["thinking_effort"] or inferred_effort
             prov = str(r["provider"] or "unknown")
@@ -2116,22 +2233,372 @@ class UsageDatabase:
                 acct_id = cur_acct
             ctx_win = self.pricing.get_context_window(canonical, r["context_window"])
             is_sub = self._is_subscription_account(acct_id)
-            detail = self.pricing.compute_cost_detailed(canonical, r['input_uncached'], r['cache_read'],
-                r['cache_write'], r['output_total'], r['occurred_at'], is_sub, r['reported_cost_usd'])
-            updates.append((canonical, effort, prov, acct_id, ctx_win, detail['cost_usd'], detail['cost_source'],
-                            detail['cache_savings_usd'], detail['pricing_tier'], detail['pricing_model_id'],
-                            detail['pricing_version'], r['event_id']))
+            detail = self.pricing.compute_cost_detailed(
+                canonical,
+                r["input_uncached"],
+                r["cache_read"],
+                r["cache_write"],
+                r["output_total"],
+                r["occurred_at"],
+                is_sub,
+                r["reported_cost_usd"],
+            )
+
+            old_cost = float(r["cost_usd"] or 0.0)
+            new_cost = float(detail["cost_usd"] or 0.0)
+            old_total_usd += old_cost
+            new_total_usd += new_cost
+            if r["reported_cost_usd"] is not None:
+                skipped_reported += 1
+
+            old_period = r["pricing_period_id"]
+            new_period = detail["pricing_period_id"]
+            materially_changed = (
+                canonical != r["model_canonical"]
+                or effort != r["thinking_effort"]
+                or prov != str(r["provider"] or "unknown")
+                or acct_id != cur_acct
+                or ctx_win != r["context_window"]
+                or abs(new_cost - old_cost) > 1e-9
+                or detail["cost_source"] != r["cost_source"]
+                or abs(float(detail["cache_savings_usd"] or 0.0) - float(r["cache_savings_usd"] or 0.0)) > 1e-9
+                or detail["pricing_tier"] != r["pricing_tier"]
+                or detail["pricing_model_id"] != (r["pricing_model_id"] or "")
+            )
+            if materially_changed:
+                changed_events += 1
+                mstat = by_model.setdefault(
+                    canonical,
+                    {
+                        "model": canonical,
+                        "events_changed": 0,
+                        "old_usd": 0.0,
+                        "new_usd": 0.0,
+                        "periods": set(),
+                    },
+                )
+                mstat["events_changed"] += 1
+                mstat["old_usd"] += old_cost
+                mstat["new_usd"] += new_cost
+                if new_period:
+                    mstat["periods"].add(new_period)
+
+                astat = by_account.setdefault(
+                    acct_id or "unresolved",
+                    {
+                        "account_id": acct_id or "unresolved",
+                        "events_changed": 0,
+                        "old_usd": 0.0,
+                        "new_usd": 0.0,
+                    },
+                )
+                astat["events_changed"] += 1
+                astat["old_usd"] += old_cost
+                astat["new_usd"] += new_cost
+
+            if (not only_changed) or materially_changed or (old_period is None and new_period != ""):
+                updates.append(
+                    (
+                        canonical,
+                        effort,
+                        prov,
+                        acct_id,
+                        ctx_win,
+                        detail["cost_usd"],
+                        detail["cost_source"],
+                        detail["cache_savings_usd"],
+                        detail["pricing_tier"],
+                        detail["pricing_model_id"],
+                        detail["pricing_version"],
+                        new_period,
+                        r["event_id"],
+                    )
+                )
+
+        fx = float(self.pricing.fx or 7.25)
+        model_rows = [
+            {
+                "model": m["model"],
+                "events_changed": m["events_changed"],
+                "old_usd": round(m["old_usd"], 4),
+                "new_usd": round(m["new_usd"], 4),
+                "delta_usd": round(m["new_usd"] - m["old_usd"], 4),
+                "delta_cny": round((m["new_usd"] - m["old_usd"]) * fx, 2),
+                "periods_applied": sorted(m["periods"]),
+            }
+            for m in sorted(by_model.values(), key=lambda x: abs(x["new_usd"] - x["old_usd"]), reverse=True)
+        ]
+        acct_rows = [
+            {
+                "account_id": a["account_id"],
+                "events_changed": a["events_changed"],
+                "old_usd": round(a["old_usd"], 4),
+                "new_usd": round(a["new_usd"], 4),
+                "delta_usd": round(a["new_usd"] - a["old_usd"], 4),
+                "delta_cny": round((a["new_usd"] - a["old_usd"]) * fx, 2),
+            }
+            for a in sorted(by_account.values(), key=lambda x: abs(x["new_usd"] - x["old_usd"]), reverse=True)
+        ]
+        delta_usd = new_total_usd - old_total_usd
+        summary = {
+            "scanned_events": len(rows),
+            "changed_events": changed_events,
+            "unchanged_events": len(rows) - changed_events,
+            "skipped_reported_events": skipped_reported,
+            "old_total_usd": round(old_total_usd, 4),
+            "new_total_usd": round(new_total_usd, 4),
+            "delta_usd": round(delta_usd, 4),
+            "delta_cny": round(delta_usd * fx, 2),
+            "fx_cny_per_usd": fx,
+            "scope": {
+                "start_utc": start_utc,
+                "end_utc": end_utc,
+                "models": models,
+                "accounts": accounts,
+            },
+            "by_model": model_rows,
+            "by_account": acct_rows,
+        }
+        return updates, summary
+
+    def _reprice_in_conn(self, conn: sqlite3.Connection) -> int:
+        updates, _ = self._build_reprice_plan(conn, only_changed=False)
         conn.executemany(
             """
             UPDATE usage_events
             SET model_canonical = ?, thinking_effort = ?, provider = ?, account_id = ?,
                 context_window = ?, cost_usd = ?, cost_source = ?, cache_savings_usd = ?, pricing_tier = ?,
-                pricing_model_id = ?, pricing_version = ?
+                pricing_model_id = ?, pricing_version = ?, pricing_period_id = ?
             WHERE event_id = ?
             """,
             updates,
         )
         return len(updates)
+
+    def preview_recompute_costs(
+        self,
+        *,
+        start_utc: str | None = None,
+        end_utc: str | None = None,
+        models: list[str] | None = None,
+        accounts: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Pure read-only dry-run preview of how current pricing.yaml would affect scoped events."""
+        with self.read_conn() as conn:
+            _, summary = self._build_reprice_plan(
+                conn,
+                start_utc=start_utc,
+                end_utc=end_utc,
+                models=models,
+                accounts=accounts,
+                only_changed=True,
+            )
+        return summary
+
+    def recompute_costs(
+        self,
+        *,
+        start_utc: str | None = None,
+        end_utc: str | None = None,
+        models: list[str] | None = None,
+        accounts: list[str] | None = None,
+        only_changed: bool = True,
+        update_pricing_hash: bool = True,
+    ) -> dict[str, Any]:
+        """Scoped, non-destructive cost recomputation with rollup consistency."""
+        is_full_scope = not any((start_utc, end_utc, models, accounts))
+        with self.write_conn() as conn:
+            updates, summary = self._build_reprice_plan(
+                conn,
+                start_utc=start_utc,
+                end_utc=end_utc,
+                models=models,
+                accounts=accounts,
+                only_changed=only_changed,
+            )
+            if updates:
+                conn.executemany(
+                    """
+                    UPDATE usage_events
+                    SET model_canonical = ?, thinking_effort = ?, provider = ?, account_id = ?,
+                        context_window = ?, cost_usd = ?, cost_source = ?, cache_savings_usd = ?, pricing_tier = ?,
+                        pricing_model_id = ?, pricing_version = ?, pricing_period_id = ?
+                    WHERE event_id = ?
+                    """,
+                    updates,
+                )
+                self._rebuild_rollups_in_conn(conn)
+                self._rebuild_all_activity(conn)
+                self._rebuild_quota_latest_in_conn(conn)
+            if update_pricing_hash and is_full_scope:
+                now_s = format_utc(datetime.now(timezone.utc))
+                conn.execute(
+                    "INSERT OR REPLACE INTO collector_cursors VALUES (?, ?, ?)",
+                    ("hub:pricing_sha256", self.pricing.config_sha256, now_s),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO collector_cursors VALUES (?, ?, ?)",
+                    ("hub:pricing_pending_diff_json", "", now_s),
+                )
+        if updates:
+            self.bump_data_version()
+        return {**summary, "updated_events": len(updates), "only_changed": only_changed}
+
+    def normalize_hanako_openai_cache_writes(self) -> dict[str, Any]:
+        """Idempotently fold Hanako's synthetic OpenAI Responses cache_write tokens into input_uncached."""
+        with self.write_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT event_id, account_id, model_canonical, input_uncached, cache_read, cache_write,
+                       output_total, occurred_at, reported_cost_usd, cost_usd
+                FROM usage_events
+                WHERE agent_id = 'hanako' AND provider = 'openai'
+                  AND cache_write > 0 AND input_uncached <= 16
+                  AND reported_cost_usd IS NULL
+                """
+            ).fetchall()
+            if not rows:
+                return {"normalized_events": 0, "old_usd": 0.0, "new_usd": 0.0, "delta_usd": 0.0}
+            updates = []
+            old_usd = 0.0
+            new_usd = 0.0
+            for r in rows:
+                new_in_u = int(r["input_uncached"] or 0) + int(r["cache_write"] or 0)
+                cr = int(r["cache_read"] or 0)
+                out_t = int(r["output_total"] or 0)
+                is_sub = self._is_subscription_account(str(r["account_id"] or ""))
+                detail = self.pricing.compute_cost_detailed(
+                    str(r["model_canonical"]),
+                    new_in_u,
+                    cr,
+                    0,
+                    out_t,
+                    r["occurred_at"],
+                    is_sub,
+                    None,
+                )
+                old_usd += float(r["cost_usd"] or 0.0)
+                new_usd += float(detail["cost_usd"] or 0.0)
+                updates.append(
+                    (
+                        new_in_u,
+                        0,
+                        detail["cost_usd"],
+                        detail["cost_source"],
+                        detail["cache_savings_usd"],
+                        detail["pricing_tier"],
+                        detail["pricing_model_id"],
+                        detail["pricing_version"],
+                        detail["pricing_period_id"],
+                        r["event_id"],
+                    )
+                )
+            conn.executemany(
+                """
+                UPDATE usage_events
+                SET input_uncached = ?, cache_write = ?, cost_usd = ?, cost_source = ?,
+                    cache_savings_usd = ?, pricing_tier = ?, pricing_model_id = ?,
+                    pricing_version = ?, pricing_period_id = ?
+                WHERE event_id = ?
+                """,
+                updates,
+            )
+            self._rebuild_rollups_in_conn(conn)
+            self._rebuild_all_activity(conn)
+        self.bump_data_version()
+        return {
+            "normalized_events": len(updates),
+            "old_usd": round(old_usd, 4),
+            "new_usd": round(new_usd, 4),
+            "delta_usd": round(new_usd - old_usd, 4),
+            "delta_cny": round((new_usd - old_usd) * float(self.pricing.fx or 7.25), 2),
+        }
+
+    def get_pricing_pending_diff(self) -> dict[str, Any] | None:
+        raw = self.get_cursor("hub:pricing_pending_diff_json")
+        if not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    def get_active_model_usage_summary(self, days: int = 30) -> dict[str, Any]:
+        """Summarize active models across all time and recent N days for pricing audits & weekly scans."""
+        cutoff_iso = format_utc(datetime.now(timezone.utc) - timedelta(days=max(1, int(days))))
+        with self.read_conn() as conn:
+            all_rows = conn.execute(
+                """
+                SELECT model_canonical,
+                       COUNT(*) AS events,
+                       SUM(total_tokens) AS total_tokens,
+                       ROUND(SUM(cost_usd), 4) AS cost_usd,
+                       MIN(occurred_at) AS first_seen,
+                       MAX(occurred_at) AS last_seen,
+                       SUM(CASE WHEN cost_source = 'default_fallback' THEN 1 ELSE 0 END) AS fallback_events,
+                       SUM(CASE WHEN occurred_at >= ? THEN 1 ELSE 0 END) AS recent_events,
+                       ROUND(SUM(CASE WHEN occurred_at >= ? THEN cost_usd ELSE 0 END), 4) AS recent_cost_usd
+                FROM usage_events
+                GROUP BY model_canonical
+                ORDER BY SUM(cost_usd) DESC
+                """,
+                (cutoff_iso, cutoff_iso),
+            ).fetchall()
+            period_rows = conn.execute(
+                """
+                SELECT model_canonical, COALESCE(pricing_period_id, '') AS pricing_period_id,
+                       COUNT(*) AS events, ROUND(SUM(cost_usd), 4) AS cost_usd
+                FROM usage_events
+                WHERE pricing_period_id IS NOT NULL AND pricing_period_id != ''
+                GROUP BY model_canonical, pricing_period_id
+                ORDER BY model_canonical, pricing_period_id
+                """
+            ).fetchall()
+
+        periods_by_model: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for pr in period_rows:
+            periods_by_model[str(pr["model_canonical"])].append(
+                {
+                    "period_id": str(pr["pricing_period_id"]),
+                    "events": int(pr["events"]),
+                    "cost_usd": float(pr["cost_usd"] or 0.0),
+                }
+            )
+
+        models_out: list[dict[str, Any]] = []
+        recent_models: list[str] = []
+        unpriced_models: list[dict[str, Any]] = []
+        for r in all_rows:
+            m = str(r["model_canonical"])
+            _, matched_key, is_fallback = self.pricing.resolve_rate_card_with_key(m)
+            item = {
+                "model": m,
+                "matched_rate_key": matched_key,
+                "is_fallback": is_fallback or int(r["fallback_events"] or 0) > 0,
+                "events": int(r["events"] or 0),
+                "recent_events": int(r["recent_events"] or 0),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "cost_usd": float(r["cost_usd"] or 0.0),
+                "recent_cost_usd": float(r["recent_cost_usd"] or 0.0),
+                "first_seen": r["first_seen"],
+                "last_seen": r["last_seen"],
+                "applied_periods": periods_by_model.get(m, []),
+            }
+            models_out.append(item)
+            if item["recent_events"] > 0:
+                recent_models.append(m)
+            if item["is_fallback"] and item["total_tokens"] > 0:
+                unpriced_models.append(item)
+
+        return {
+            "lookback_days": int(days),
+            "cutoff_utc": cutoff_iso,
+            "total_models_seen": len(models_out),
+            "recent_active_models": recent_models,
+            "unpriced_models": unpriced_models,
+            "models": models_out,
+        }
 
     def recompute_all_costs(self) -> int:
         with self.write_conn() as conn:
@@ -2139,8 +2606,11 @@ class UsageDatabase:
             self._rebuild_rollups_in_conn(conn)
             self._rebuild_all_activity(conn)
             self._rebuild_quota_latest_in_conn(conn)
+            now_s = format_utc(datetime.now(timezone.utc))
             conn.execute('INSERT OR REPLACE INTO collector_cursors VALUES (?, ?, ?)',
-                         ('hub:pricing_sha256', self.pricing.config_sha256, format_utc(datetime.now(timezone.utc))))
+                         ('hub:pricing_sha256', self.pricing.config_sha256, now_s))
+            conn.execute('INSERT OR REPLACE INTO collector_cursors VALUES (?, ?, ?)',
+                         ('hub:pricing_pending_diff_json', '', now_s))
         self.bump_data_version()
         return updated
 

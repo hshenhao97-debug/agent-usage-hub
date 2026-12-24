@@ -2679,3 +2679,140 @@ def test_v190_rollups_parity_claude_streaming_and_p0_fixes(tmp_path: Path):
     assert diag_bad["health_score"] < 60
     assert diag_bad["grade"] == "D"
 
+
+
+def test_bundle_search_parity_local_midnight_and_evidence(tmp_path: Path):
+    client = _make_client(tmp_path, _synthetic_billing_accounts())
+    tid = "hanako:focus"
+    payload = {
+        "tasks": [dict(task_id=tid, agent_id="hanako", title="风电与财务测算",
+                       workspace_path="/work/solar", project_name="Agent Usage Hub")],
+        "events": [dict(event_id=f"focus-{i}", task_id=tid, agent_id="hanako", provider="openai",
+                        account_id="openai-api", model_raw=model, input_uncached=100, cost_usd=2.0,
+                        occurred_at=ts) for i, (model, ts) in enumerate([
+                            ("gpt-6.2-astra", "2026-12-02T15:59:59Z"),
+                            ("gemini-4-hydrogen", "2026-12-02T16:00:00Z")])],
+    }
+    assert client.post("/api/v1/ingest/batch", json=payload).status_code == 200
+    for query in ["gpt-6.2-astra", "风电 财务", "风电测算", "auh solar", "usgae", "无关、风电", "%"]:
+        for day in ["2026-12-02", "2026-12-03", "all"]:
+            dates = dict(start_date=day, end_date=day)
+            listed = client.get("/api/v1/tasks", params=dict(search=query, **dates)).json()["tasks"]
+            analysis = client.post("/api/v1/bundles/analyze", json=dict(keyword_query=query, **dates)).json()
+            assert [t["task_id"] for t in analysis["tasks"]] == [t["task_id"] for t in listed], (query, day)
+            assert analysis["totals"]["total_tokens"] == sum(t["total_tokens"] for t in listed)
+    result = client.post("/api/v1/bundles/analyze", json=dict(
+        task_ids=[tid], keyword_query="风电 gpt-6.2-astra")).json()
+    assert result["totals"]["active_days"] == 2 and result["totals"]["requests"] == 2
+    assert result["tasks"][0]["match_source"] == "both"
+    assert [m["field"] for m in result["tasks"][0]["match_evidence"]] == ["title", "model"]
+    assert result["selection_scope"]["timezone"] == "Asia/Shanghai"
+    assert client.post("/api/v1/bundles/analyze", json=dict(keyword_query="、 | ")).json()["tasks"] == []
+
+
+def test_bundle_deep_descendants_exclusion_and_overlap(tmp_path: Path):
+    client = _make_client(tmp_path, _synthetic_billing_accounts())
+    ids = [f"codex:node{i}" for i in range(9)]
+    payload = {
+        "tasks": [dict(task_id=t, agent_id="codex", title="专题" if i in (0, 2) else "子任务",
+                       parent_task_id=ids[i-1] if i else None) for i, t in enumerate(ids)],
+        "events": [dict(event_id=f"tree-{i}", task_id=t, agent_id="codex", provider="openai",
+                        account_id="codex-pro", model_raw="gpt-6.2-sol", input_uncached=100, cost_usd=1.0,
+                        occurred_at=f"2026-12-02T01:0{i}:00Z") for i, t in enumerate(ids)],
+    }
+    assert client.post("/api/v1/ingest/batch", json=payload).status_code == 200
+
+    def analyze(**extra):
+        return client.post("/api/v1/bundles/analyze", json=dict(
+            task_ids=[ids[0], ids[2]], keyword_query="专题", **extra)).json()
+
+    result = analyze()
+    t = result["totals"]
+    assert (t["matched_root_tasks"], t["expanded_child_tasks"], t["requests"]) == (1, 8, 9)
+    assert t["sub_equiv_usd"] == t["total_equiv_usd"] == 9.0
+    assert t["total_tokens"] == result["tasks"][0]["total_tokens"] == 900
+    assert analyze(include_children=False)["totals"]["requests"] == 2
+    assert analyze(exclude_task_ids=[ids[2]])["totals"]["requests"] == 2
+    assert analyze(exclude_task_ids=[ids[1]])["totals"]["requests"] == 8
+    assert analyze(task_time_windows={ids[2]: {"start_at": "2026-12-02T01:08:00Z"}})["totals"]["requests"] == 3
+
+
+def test_bundle_explicit_clear_overrides_saved_selection_and_one_sided_date(tmp_path: Path):
+    client = _make_client(tmp_path)
+    ids = ["codex:a", "codex:b"]
+    payload = {
+        "tasks": [dict(task_id=t, agent_id="codex", title=t) for t in ids],
+        "events": [dict(event_id=f"saved-{i}", task_id=t, agent_id="codex", input_uncached=100,
+                        occurred_at=f"2026-12-0{i+2}T01:00:00Z") for i, t in enumerate(ids)],
+    }
+    assert client.post("/api/v1/ingest/batch", json=payload).status_code == 200
+    bid = client.post("/api/v1/bundles", json=dict(
+        name="Saved", task_ids=ids[:1], keyword_query=ids[1])).json()["bundle"]["bundle_id"]
+
+    def analyze(**override):
+        data = client.post("/api/v1/bundles/analyze", json=dict(bundle_id=bid, **override)).json()
+        return sorted(t["task_id"] for t in data["tasks"])
+
+    assert analyze(task_ids=[]) == ids[1:]
+    assert analyze(keyword_query="") == ids[:1]
+    assert analyze(task_ids=[], keyword_query="") == []
+    assert analyze(start_date="2026-12-03") == ids[1:]
+    assert analyze(end_date="2026-12-02") == ids[:1]
+    assert analyze() == ids
+
+
+def test_task_cycle_has_one_owner_in_search_and_in_bundle(tmp_path: Path):
+    client = _make_client(tmp_path)
+    ids = ["codex:a", "codex:b"]
+    payload = {
+        "tasks": [dict(task_id=t, agent_id="codex", title="循环", parent_task_id=ids[1-i])
+                  for i, t in enumerate(ids)],
+        "events": [dict(event_id=f"cycle-{i}", task_id=t, agent_id="codex", input_uncached=100,
+                        occurred_at="2026-12-02T01:00:00Z") for i, t in enumerate(ids)],
+    }
+    assert client.post("/api/v1/ingest/batch", json=payload).status_code == 200
+    listed = client.get("/api/v1/tasks", params=dict(search="循环", start_date="all")).json()
+    bundle = client.post("/api/v1/bundles/analyze", json=dict(keyword_query="循环")).json()
+    for result in (listed, bundle):
+        assert [(t["task_id"], t["total_tokens"]) for t in result["tasks"]] == [(ids[0], 200)]
+
+
+def test_task_cost_rounds_only_after_folding(tmp_path: Path):
+    client = _make_client(tmp_path, _synthetic_billing_accounts())
+    ids = [f"hanako:round{i}" for i in range(9)]
+    accounts = ["openai-api", "gemini-api", "codex-pro"] * 3
+    data = {
+        "tasks": [dict(task_id=t, agent_id="hanako", parent_task_id=ids[0] if i else None)
+                  for i, t in enumerate(ids)],
+        "events": [dict(event_id=f"fold-{i}", task_id=t, agent_id="hanako", provider="openai",
+                        model_raw="gpt-6.2-sol", account_id=accounts[i], input_uncached=100, cost_usd=.00004,
+                        cache_savings_usd=.00004, occurred_at="2026-12-02T01:00:00Z")
+                   for i, t in enumerate(ids)],
+    }
+    assert client.post("/api/v1/ingest/batch", json=data).status_code == 200
+    root = client.get("/api/v1/tasks", params=dict(start_date="all")).json()["tasks"][0]
+    total = client.post("/api/v1/bundles/analyze", json={"task_ids": ids[:1]}).json()["totals"]
+    assert root["requests"] == total["requests"] == 9
+    assert root["cost_usd"] == total["total_equiv_usd"] == .0004
+    assert root["cache_savings_usd"] == total["cache_savings_usd"]
+    assert root["api_cost_usd"] == total["api_cash_usd"] == .0001
+    assert root["credit_covered_usd"] == total["credit_covered_usd"] == .0001
+    assert root["sub_equiv_usd"] == total["sub_equiv_usd"] == .0001
+
+
+def test_bundle_child_only_window_does_not_count_empty_parent(tmp_path: Path):
+    client = _make_client(tmp_path)
+    parent, child = "codex:root", "codex:worker"
+    data = {
+        "tasks": [dict(task_id=parent, agent_id="codex"),
+                  dict(task_id=child, agent_id="codex", parent_task_id=parent)],
+        "events": [dict(event_id=f"slice-{i}", task_id=child if i else parent, agent_id="codex",
+                        input_uncached=100, occurred_at="2026-12-02T01:00:00Z") for i in range(12)],
+    }
+    assert client.post("/api/v1/ingest/batch", json=data).status_code == 200
+    windows = {parent: dict(start_at="2026-12-02T02:00:00Z"), child: dict(start_at="2026-12-02T01:00:00Z")}
+    result = client.post("/api/v1/bundles/analyze", json=dict(task_ids=[parent], task_time_windows=windows)).json()
+    totals = result["totals"]
+    assert totals["requests"] == 11 and totals["total_tokens"] == 1100
+    assert result["tasks"][0]["task_id"] == parent and result["tasks"][0]["child_count"] == 1
+    assert totals["total_tasks_with_children"] == 1

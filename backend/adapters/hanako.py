@@ -258,6 +258,32 @@ class HanakoAdapter(BaseAdapter):
         return best
 
     @staticmethod
+    def _normalize_usage_buckets(
+        provider: str,
+        api_name: str,
+        in_u: int,
+        cr: int,
+        cw: int,
+        cache_obj: dict[str, Any],
+    ) -> tuple[int, int, int]:
+        """Fold Hanako's synthetic OpenAI Responses cache.writeTokens back into uncached input.
+
+        OpenAI's automatic prompt caching on ``openai-responses`` does not bill a 1.25x
+        cache-write surcharge unless explicit paid retention is configured, yet Hanako's
+        local usage ledger splits standard uncached prompt tokens into ``uncachedTokens=3``
+        plus ``cache.writeTokens=N-3``. Folding ``cw`` into ``in_u`` preserves total and
+        context token conservation while preventing a +25% overcharge on OpenAI API rows.
+        """
+        if provider == "openai" and cw > 0:
+            has_explicit_paid_retention = any(
+                cache_obj.get(k) not in (None, "", False, 0)
+                for k in ("retention", "cacheRetention", "ttl", "paidWrite", "explicitWrite")
+            )
+            if not has_explicit_paid_retention and (api_name == "openai-responses" or (in_u <= 16 and cw > in_u)):
+                return in_u + cw, cr, 0
+        return in_u, cr, cw
+
+    @staticmethod
     def _classify_category(source: dict[str, Any], manifest_kind: str | None) -> tuple[str, str]:
         """Return (call_category, trigger_source)."""
         subsys = str(source.get("subsystem") or "").lower()
@@ -370,6 +396,7 @@ class HanakoAdapter(BaseAdapter):
             jinfo = self._inspect_session_jsonl(session_path) if session_path else {}
 
             provider = str(model_obj.get("provider") or r["provider"] or "unknown").lower()
+            api_name = str(model_obj.get("api") or "").lower()
             model_raw = str(model_obj.get("modelId") or r["model_id"] or "unknown")
 
             in_obj = usage.get("input") if isinstance(usage.get("input"), dict) else {}
@@ -379,6 +406,7 @@ class HanakoAdapter(BaseAdapter):
             in_u = int(in_obj.get("uncachedTokens") if in_obj.get("uncachedTokens") is not None else (in_obj.get("totalTokens") or 0))
             cr = int(cache_obj.get("readTokens") or 0)
             cw = int(cache_obj.get("writeTokens") or 0)
+            in_u, cr, cw = self._normalize_usage_buckets(provider, api_name, in_u, cr, cw, cache_obj)
             out_t = int(out_obj.get("totalTokens") or 0)
             reas = int(out_obj.get("reasoningTokens") or 0)
             tot = int(usage.get("totalTokens") or (in_u + cr + cw + out_t))

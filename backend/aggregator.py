@@ -17,7 +17,7 @@ from .billing import daily_subscription_fixed_usd as _billing_daily_sub_fixed_us
 from .billing import replay_promo_credit_ledger
 from .config import format_utc, get_zone, parse_iso_utc, to_local_date_hour
 from .db import UsageDatabase
-from .fuzzy_search import match_query as fuzzy_match_query
+from .fuzzy_search import match_query as fuzzy_match_query, parse_query_branches
 from .quota_evidence import classify_confidence_tier, parse_strict_iso_utc
 from .provider_directory import (
     detect_installed_agents,
@@ -115,6 +115,52 @@ _DELEGATION_AGENT_MAP: dict[str, tuple[str, str]] = {
     "kimi-code": ("kimi", "Kimi"),
     "claude": ("claude", "Claude Code"),
 }
+
+
+def _task_owners(expanded: set[str], selected: set[str], parents: dict[str, str]) -> dict[str, str]:
+    """Find the top selected ancestor once per tree, even for corrupt cycles."""
+    owners = {}
+    for tid in sorted(expanded):
+        trail = {}
+        cur = tid
+        while cur not in owners and cur not in trail:
+            trail[cur] = len(trail)
+            if parents.get(cur) not in expanded:
+                owners[cur] = cur
+                break
+            cur = parents[cur]
+        if cur not in owners:
+            # A malformed parent cycle has no top. Choose one selected member.
+            owners[cur] = min(selected.intersection(list(trail)[trail[cur]:]))
+        for node in trail:
+            owners[node] = owners[cur]
+    return owners
+
+
+def _task_match(branches, row, models_csv):
+    """Return one complete AND branch, with the strongest field for each term."""
+    fields = [(name, row[name]) for name in ("title", "task_id", "project_name", "workspace_path")]
+    fields.extend(("model", model) for model in sorted(set((models_csv or "").split(","))) if model)
+    for branch in branches:
+        # A platform-prefixed task ID is a literal. Typo tolerance can select
+        # another account's task even when just one suffix character differs.
+        if any(re.match(r"^[a-z][a-z0-9_-]+:.+", tok) and
+               not any(tok in str(value).lower() for _, value in fields if value) for tok in branch):
+            continue
+        if not fuzzy_match_query(" ".join(branch), (value for _, value in fields)):
+            continue
+        evidence = []
+        for term in branch:
+            score, name, value = max(
+                ((fuzzy_match_query(term, [v]), k, v) for k, v in fields if v),
+                key=lambda hit: hit[0],
+            )
+            hit = {"term": term, "field": name, "score": score}
+            if name == "model":
+                hit["model"] = value
+            evidence.append(hit)
+        return evidence
+    return []
 
 
 def _parse_task_delegation(title: str | None) -> dict[str, Any] | None:
@@ -538,9 +584,10 @@ class UsageAggregator:
             )
 
         def _compute() -> list[dict[str, Any]]:
-            close_after = conn is None
-            c = self.db._connect() if conn is None else conn
-            try:
+            from contextlib import nullcontext
+
+            ctx = self.db.read_conn() if conn is None else nullcontext(conn)
+            with ctx as c:
                 now_utc = datetime.now(timezone.utc)
                 since_24h = format_utc(now_utc - timedelta(hours=24))
                 since_5h = format_utc(now_utc - timedelta(hours=5))
@@ -673,8 +720,50 @@ class UsageAggregator:
                     windows: list[dict[str, Any]] = []
                     expired_calibrations = {}
                     expired_snapshots: dict[str, dict[str, Any]] = {}
+                    is_bailian_cli_acct = (
+                        acct["quota_source"] == "bailian_token_plan_cli"
+                        or (
+                            aid == "dashscope-token-plan"
+                            and acct["quota_source"] == "budget_estimate"
+                            and self.db._is_subscription_account(aid)
+                        )
+                    )
+                    bailian_fallback_warning: dict[str, Any] | None = None
                     for s in snaps:
                         warning = json.loads(s['probe_warning_json']) if s['probe_warning_json'] else None
+                        # Bailian Token Plan CLI fallback: if monthly_quota has no valid unexpired official reading
+                        # (cold-start failure or elapsed cycle), retain its warning and fall back to monthly_budget.
+                        if is_bailian_cli_acct and s["window_name"] == "monthly_quota":
+                            src_k = str(s["source_kind"] or "")
+                            reset_dt = parse_strict_iso_utc(s["resets_at"]) if s["resets_at"] else None
+                            is_expired_mq = bool(reset_dt is not None and reset_dt <= now_utc)
+                            warn_states: list[str] = []
+                            if isinstance(warning, dict):
+                                top_ws = str(warning.get("evidence_state") or "").strip().lower()
+                                if top_ws:
+                                    warn_states.append(top_ws)
+                                for src_w in warning.get("sources") or []:
+                                    if isinstance(src_w, dict):
+                                        sw = str(src_w.get("evidence_state") or "").strip().lower()
+                                        if sw:
+                                            warn_states.append(sw)
+                            has_unknown_warn = "unknown" in warn_states
+                            if src_k == "unknown" or str(s["evidence_state"] or "") == "unknown" or has_unknown_warn or is_expired_mq:
+                                warn_reason = (
+                                    (warning or {}).get("evidence_reason")
+                                    or s["evidence_reason"]
+                                    or ("官方 CLI 月度配额窗口已过重置时间，待重新拉取" if is_expired_mq else "官方 CLI 探测失败")
+                                )
+                                if "回退" not in str(warn_reason) and "估算" not in str(warn_reason):
+                                    warn_reason = f"{warn_reason}；已回退本地月度预算估算"
+                                fb_state = "contradicted" if "contradicted" in warn_states else "suspect"
+                                bailian_fallback_warning = {
+                                    "source_kind": "exact_api",
+                                    "evidence_state": fb_state,
+                                    "evidence_reason": warn_reason,
+                                    "observed_at": (warning or {}).get("observed_at") or s["observed_at"],
+                                }
+                                continue
                         # An explicitly elapsed manual pool calibration withdraws the percentage.
                         # Keep both its audit trail and the warning on the replacement token window.
                         if (acct['quota_source'] == 'antigravity_waterline' and warning
@@ -1025,6 +1114,9 @@ class UsageAggregator:
                             ny = loc_now.year + (1 if loc_now.month == 12 else 0)
                             nm = 1 if loc_now.month == 12 else loc_now.month + 1
                             reset_dt = datetime(ny, nm, 1, 0, 0, tzinfo=get_zone(self.db.timezone_name)).astimezone(timezone.utc)
+                            fb_extra: dict[str, Any] = {"month_tokens": tok_month}
+                            if bailian_fallback_warning is not None:
+                                fb_extra["fallback_from"] = "bailian_token_plan_cli"
                             windows.append(
                                 {
                                     "window_name": "monthly_budget",
@@ -1040,9 +1132,37 @@ class UsageAggregator:
                                     "resets_at": format_utc(reset_dt),
                                     "source_kind": "budget_estimate",
                                     "observed_at": format_utc(now_utc),
-                                    "extra": {"month_tokens": tok_month},
+                                    "probe_warning": bailian_fallback_warning,
+                                    "extra": fb_extra,
                                 }
                             )
+
+                    # Enrich live Bailian Token Plan monthly_quota window with local monthly ledger statistics
+                    # inside `extra` (avoids injecting a second budget_estimate window that would downgrade quota_advice).
+                    if is_bailian_cli_acct:
+                        used_native = round(_usd_to_currency(cost_month_usd, currency, pricing), 4)
+                        rem_native = round(max(0.0, monthly_budget - used_native), 4) if monthly_budget else None
+                        local_pct = (
+                            round(min(100.0, used_native / monthly_budget * 100.0), 2)
+                            if monthly_budget and monthly_budget > 0
+                            else None
+                        )
+                        for w_obj in windows:
+                            if w_obj.get("window_name") == "monthly_quota" and w_obj.get("source_kind") == "exact_api":
+                                w_obj["extra"] = {
+                                    **(w_obj.get("extra") or {}),
+                                    "month_tokens": tok_month,
+                                    "month_equiv_amount": used_native,
+                                    "month_equiv_currency": currency,
+                                    "month_equiv_cny": (
+                                        used_native
+                                        if currency == "CNY"
+                                        else round(_usd_to_currency(cost_month_usd, "CNY", pricing), 4)
+                                    ),
+                                    "monthly_budget": monthly_budget,
+                                    "month_remaining_equiv": rem_native,
+                                    "local_est_used_percent": local_pct,
+                                }
 
                     # Preserve any expired constraint windows as explicit unknown placeholders so
                     # a healthy short window (e.g. 5h) can NEVER mask an expired weekly window.
@@ -1137,15 +1257,28 @@ class UsageAggregator:
                             elif rem <= thresh_warn and severity != "critical":
                                 severity = "warning"
 
-                    qmeta = get_quota_source_meta(acct["quota_source"], acct["platform"])
-                    pmeta = get_provider_meta(acct["platform"])
                     has_live_snapshot = any(
                         w.get("source_kind") in ("exact_api", "embedded_log", "cli_calibrated")
                         and w['confidence_tier'] != 'unknown' for w in windows
                     )
+                    has_mq_window = any(w.get("window_name") == "monthly_quota" for w in windows)
+                    effective_quota_source = acct["quota_source"]
+                    if is_bailian_cli_acct and (has_live_snapshot or has_mq_window or bailian_fallback_warning is not None):
+                        effective_quota_source = "bailian_token_plan_cli"
+                    qmeta = get_quota_source_meta(effective_quota_source, acct["platform"])
+                    pmeta = get_provider_meta(acct["platform"])
                     query_note = qmeta.get("note")
                     if acct["quota_source"] == "kimi_code_api" and has_live_snapshot:
                         query_note = "已实时拉取 Kimi Code 周额度与 5h 滚动窗口"
+                    elif is_bailian_cli_acct and has_live_snapshot:
+                        has_bl_warn = any(w.get("window_name") == "monthly_quota" and w.get("probe_warning") for w in windows)
+                        query_note = (
+                            "官方 CLI 最新探测异常，暂沿用上次未过期真值（待复测）"
+                            if has_bl_warn
+                            else "已通过官方 CLI (bl usage token-plan) 实时同步月度配额真值"
+                        )
+                    elif is_bailian_cli_acct and bailian_fallback_warning is not None:
+                        query_note = str(bailian_fallback_warning.get("evidence_reason") or query_note)
                     result.append(
                         {
                             "account_id": aid,
@@ -1156,7 +1289,7 @@ class UsageAggregator:
                             "currency": currency,
                             "monthly_budget": monthly_budget,
                             "linked_agents": linked,
-                            "quota_source": acct["quota_source"],
+                            "quota_source": effective_quota_source,
                             "reachable": bool(qmeta.get("reachable", False)),
                             "query_kind": qmeta.get("kind"),
                             "query_via": qmeta.get("via"),
@@ -1180,9 +1313,6 @@ class UsageAggregator:
                         }
                     )
                 return result
-            finally:
-                if close_after:
-                    c.close()
 
         return self._cached_call(("quotas_summary",), _ver, _compute)
 
@@ -2310,6 +2440,16 @@ class UsageAggregator:
         # Return a shallow copy so callers (e.g. app.py attaching diagnostics_summary) never mutate cached dict
         return {**res, 'totals': dict(res['kpi'])}
 
+    def _task_range(self, start_date, end_date):
+        """An open end must not discard an explicit date on the other side."""
+        low, high = self.resolve_range(start_date, end_date)
+        start, end = _validate_ymd(start_date), _validate_ymd(end_date)
+        if start == "all" and end and end != "all":
+            return min(low, end), end
+        if end == "all" and start and start != "all":
+            return start, max(high, start)
+        return low, high
+
     def list_tasks(
         self,
         start_date: str | None = None,
@@ -2328,7 +2468,7 @@ class UsageAggregator:
         limit: int = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
-        s_date, e_date = self.resolve_range(start_date, end_date)
+        s_date, e_date = self._task_range(start_date, end_date)
         today = _today_local(self.db.timezone_name)
         lkey = (
             "tasks",
@@ -2462,22 +2602,14 @@ class UsageAggregator:
                 params,
             ).fetchall()
 
+            branches = parse_query_branches(search_clean)
+            evidence = {}
             if search_clean:
-                rows = [
-                    r
-                    for r in rows
-                    if fuzzy_match_query(
-                        search_clean,
-                        (
-                            r["title"],
-                            r["task_id"],
-                            r["project_name"],
-                            r["workspace_path"],
-                            r["models_csv"],
-                        ),
-                    )
-                    > 0.0
-                ]
+                for row in rows:
+                    hits = _task_match(branches, row, row["models_csv"])
+                    if hits:
+                        evidence[row["task_id"]] = hits
+                rows = [row for row in rows if row["task_id"] in evidence]
 
             # Attribute promo-credit strictly by matched event_id (prevents cross-model contamination when filtering by model)
             credit_ledger = self._compute_credit_ledger(conn)
@@ -2543,6 +2675,7 @@ class UsageAggregator:
                     "last_active_at": r["last_active_at"],
                     "ended_at": r["ended_at"],
                     "models": models,
+                    "match_evidence": evidence.get(r["task_id"], []),
                     "model_count": len(models),
                     "input_uncached": in_u,
                     "cache_read": cr,
@@ -2551,12 +2684,12 @@ class UsageAggregator:
                     "reasoning_tokens": int(r["reasoning_tokens"] or 0),
                     "total_tokens": int(r["total_tokens"] or 0),
                     "cache_hit_rate": _safe_cache_rate(in_u, cr),
-                    "cost_usd": round(float(r["cost_usd"] or 0.0), 4),
-                    "api_cost_usd": round(api_c, 4),
-                    "credit_covered_usd": round(cred_c, 4),
-                    "sub_equiv_usd": round(sub_c, 4),
+                    "cost_usd": float(r["cost_usd"] or 0.0),
+                    "api_cost_usd": api_c,
+                    "credit_covered_usd": cred_c,
+                    "sub_equiv_usd": sub_c,
                     "billing_type": b_type,
-                    "cache_savings_usd": round(float(r["cache_savings_usd"] or 0.0), 4),
+                    "cache_savings_usd": float(r["cache_savings_usd"] or 0.0),
                     "tool_calls": int(r["tool_calls"] or 0),
                     "requests": int(r["requests"] or 0),
                     "child_count": 0,
@@ -2569,19 +2702,12 @@ class UsageAggregator:
 
             items: list[dict[str, Any]]
             if collapse_subagents:
-                def _find_root(tid_in: str) -> str:
-                    cur = tid_in
-                    seen = {cur}
-                    while True:
-                        p = raw_map[cur].get("parent_task_id")
-                        if not p or p not in raw_map or p in seen:
-                            return cur
-                        seen.add(p)
-                        cur = p
-
+                selected = set(raw_map)
+                parents = {tid: row["parent_task_id"] for tid, row in raw_map.items() if row["parent_task_id"]}
+                owners = _task_owners(selected, selected, parents)
                 folded: set[str] = set()
                 for tid, item in list(raw_map.items()):
-                    root_id = _find_root(tid)
+                    root_id = owners[tid]
                     if root_id != tid:
                         parent = raw_map[root_id]
                         cost_by_task[root_id].update(cost_by_task[tid])
@@ -2593,14 +2719,14 @@ class UsageAggregator:
                         parent["output_total"] += item["output_total"]
                         parent["reasoning_tokens"] += item["reasoning_tokens"]
                         parent["total_tokens"] += item["total_tokens"]
-                        parent["cost_usd"] = round(parent["cost_usd"] + item["cost_usd"], 4)
-                        parent["api_cost_usd"] = round(parent["api_cost_usd"] + item["api_cost_usd"], 4)
-                        parent["credit_covered_usd"] = round(parent["credit_covered_usd"] + item["credit_covered_usd"], 4)
-                        parent["sub_equiv_usd"] = round(parent["sub_equiv_usd"] + item["sub_equiv_usd"], 4)
+                        parent["cost_usd"] += item["cost_usd"]
+                        parent["api_cost_usd"] += item["api_cost_usd"]
+                        parent["credit_covered_usd"] += item["credit_covered_usd"]
+                        parent["sub_equiv_usd"] += item["sub_equiv_usd"]
                         parent["billing_type"] = _classify_task_billing(
                             parent["api_cost_usd"], parent["credit_covered_usd"], parent["sub_equiv_usd"]
                         )
-                        parent["cache_savings_usd"] = round(parent["cache_savings_usd"] + item["cache_savings_usd"], 4)
+                        parent["cache_savings_usd"] += item["cache_savings_usd"]
                         parent["tool_calls"] += item["tool_calls"]
                         parent["requests"] += item["requests"]
                         parent["models"] = sorted(set(parent["models"]) | set(item["models"]))
@@ -2612,6 +2738,11 @@ class UsageAggregator:
                 items = [v for k, v in raw_map.items() if k not in folded]
             else:
                 items = list(raw_map.values())
+
+            # Match bundle precision: keep sub-cent shares until the final owner is known.
+            for item in items:
+                for field in ("cost_usd", "api_cost_usd", "credit_covered_usd", "sub_equiv_usd", "cache_savings_usd"):
+                    item[field] = round(item[field], 4)
 
             if status and status != "all":
                 items = [x for x in items if x["status"] == status]
@@ -4223,7 +4354,7 @@ class UsageAggregator:
     def _split_keywords(self, keyword_query: str | None) -> list[str]:
         if not keyword_query:
             return []
-        raw = str(keyword_query).replace("｜", "|").replace("，", ",").replace("；", ";")
+        raw = str(keyword_query).replace("｜", "|").replace("、", "|").replace("，", ",").replace("；", ";")
         parts: list[str] = []
         for chunk in raw.replace(";", "|").replace(",", "|").split("|"):
             tok = chunk.strip()
@@ -4238,71 +4369,54 @@ class UsageAggregator:
         keyword_query: str | None,
         include_children: bool,
         exclude_task_ids: list[str] | None = None,
-    ) -> tuple[set[str], set[str], dict[str, str]]:
-        """Resolve manual + keyword-matched root task IDs (including workspace_path), prune excludes, plus recursive child expansion.
+        *,
+        s_date: str,
+        e_date: str,
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, list]]:
+        """Return owner, direct selection source and evidence. Exclusion wins."""
+        manual = {str(x).strip() for x in manual_task_ids or [] if str(x).strip()}
+        excluded = {str(x).strip() for x in exclude_task_ids or []}
+        branches = parse_query_branches(keyword_query or "")
+        evidence = {}
+        if branches:
+            where = "" if s_date == "all" else "WHERE e.local_date BETWEEN ? AND ?"
+            rows = conn.execute(f"""
+                SELECT e.task_id, COALESCE(NULLIF(t.title, ''), e.task_id) AS title,
+                       COALESCE(t.project_name, '未归类工作区') AS project_name, t.workspace_path,
+                       GROUP_CONCAT(DISTINCT e.model_canonical) AS models_csv
+                FROM task_daily_rollup e LEFT JOIN tasks t ON t.task_id = e.task_id
+                {where} GROUP BY e.task_id
+            """, (s_date, e_date) if where else ())
+            for row in rows:
+                hits = _task_match(branches, row, row["models_csv"])
+                if hits:
+                    evidence[row["task_id"]] = hits
 
-        Returns (root_task_ids, all_expanded_task_ids, match_source_map).
-        """
-        manual_set = {str(x).strip() for x in (manual_task_ids or []) if str(x).strip()}
-        exclude_set = {str(x).strip() for x in (exclude_task_ids or []) if str(x).strip()}
-        kw_set: set[str] = set()
-        terms = self._split_keywords(keyword_query)
-        if terms:
-            or_clauses = []
-            params: list[Any] = []
-            for term in terms:
-                like = f"%{term}%"
-                or_clauses.append(
-                    "(LOWER(COALESCE(title,'')) LIKE LOWER(?) "
-                    "OR LOWER(COALESCE(project_name,'')) LIKE LOWER(?) "
-                    "OR LOWER(COALESCE(workspace_path,'')) LIKE LOWER(?) "
-                    "OR LOWER(task_id) LIKE LOWER(?))"
-                )
-                params.extend([like, like, like, like])
-            rows = conn.execute(
-                f"SELECT task_id FROM tasks WHERE {' OR '.join(or_clauses)}",
-                params,
-            ).fetchall()
-            kw_set = {str(r["task_id"]) for r in rows}
+        selected = (manual | evidence.keys()) - excluded
+        sources = {tid: "manual" if tid in manual else "keyword" for tid in selected}
+        for tid in selected & manual & evidence.keys():
+            sources[tid] = "both"
+        if not include_children or not selected:
+            return {tid: tid for tid in selected}, sources, evidence
 
-        root_ids = (manual_set | kw_set) - exclude_set
-        match_source: dict[str, str] = {}
-        for tid in root_ids:
-            if tid in manual_set and tid in kw_set:
-                match_source[tid] = "both"
-            elif tid in manual_set:
-                match_source[tid] = "manual"
-            else:
-                match_source[tid] = "keyword"
+        # Traverse even through intermediate tasks without in-range events.
+        # An excluded node blocks inheritance, not independently selected descendants.
+        children = defaultdict(list)
+        parents = {}
+        for tid, pid in conn.execute("SELECT task_id, parent_task_id FROM tasks WHERE parent_task_id IS NOT NULL"):
+            if tid not in excluded and pid and tid != pid:
+                children[pid].append(tid)
+                parents[tid] = pid
+        expanded = set(selected)
+        frontier = list(selected)
+        while frontier:
+            for child in children.get(frontier.pop(), ()):
+                if child not in expanded:
+                    expanded.add(child)
+                    frontier.append(child)
 
-        expanded = set(root_ids)
-        if include_children and expanded:
-            # If both a parent and its child matched (e.g. both contain the keyword), fold child under parent
-            ph0 = ",".join("?" for _ in root_ids)
-            p_rows = conn.execute(
-                f"SELECT task_id, parent_task_id FROM tasks WHERE task_id IN ({ph0})",
-                list(root_ids),
-            ).fetchall()
-            for pr in p_rows:
-                tid = str(pr["task_id"])
-                pid = str(pr["parent_task_id"] or "")
-                if pid and pid in root_ids and pid != tid:
-                    root_ids.discard(tid)
-
-            frontier = set(expanded)
-            for _ in range(5):  # support nested subagents safely
-                if not frontier:
-                    break
-                ph = ",".join("?" for _ in frontier)
-                c_rows = conn.execute(
-                    f"SELECT task_id FROM tasks WHERE parent_task_id IN ({ph})",
-                    list(frontier),
-                ).fetchall()
-                new_ids = {str(r["task_id"]) for r in c_rows} - expanded - exclude_set
-                expanded |= new_ids
-                frontier = new_ids
-
-        return root_ids, expanded, match_source
+        owners = _task_owners(expanded, selected, parents)
+        return owners, sources, evidence
 
     def _query_bundle_backfills(
         self,
@@ -4317,47 +4431,19 @@ class UsageAggregator:
         """Match historical_backfills rows for a bundle completely separate from usage_events."""
         manual_set = {str(x).strip() for x in (manual_task_ids or []) if str(x).strip()}
         exclude_set = {str(x).strip() for x in (exclude_task_ids or []) if str(x).strip()}
-        terms = self._split_keywords(keyword_query)
-        match_parts: list[str] = []
-        params: list[Any] = []
-        if manual_set:
-            ph_m = ",".join("?" for _ in manual_set)
-            match_parts.append(f"task_id IN ({ph_m})")
-            params.extend(list(manual_set))
-        for term in terms:
-            like = f"%{term}%"
-            match_parts.append(
-                "(LOWER(COALESCE(title,'')) LIKE LOWER(?) "
-                "OR LOWER(COALESCE(project_name,'')) LIKE LOWER(?) "
-                "OR LOWER(COALESCE(workspace_path,'')) LIKE LOWER(?) "
-                "OR LOWER(task_id) LIKE LOWER(?))"
-            )
-            params.extend([like, like, like, like])
-        if not match_parts:
-            return {
-                "source_kind": "historical_backfill",
-                "thread_count": 0,
-                "fork_adjusted_threads": 0,
-                "raw_tokens_used": 0,
-                "deducted_inherited_tokens": 0,
-                "effective_tokens": 0,
-                "estimated_cost_usd": 0.0,
-            }, []
-
-        where = f"({' OR '.join(match_parts)})"
-        if exclude_set:
-            ph_x = ",".join("?" for _ in exclude_set)
-            where += f" AND task_id NOT IN ({ph_x})"
-            params.extend(list(exclude_set))
-        if use_date_filter:
-            where += " AND (local_date = '' OR local_date BETWEEN ? AND ?)"
-            params.extend([s_date, e_date])
-
+        branches = parse_query_branches(keyword_query or "")
+        where = "WHERE local_date = '' OR local_date BETWEEN ? AND ?" if use_date_filter else ""
         rows = conn.execute(
-            f"SELECT * FROM historical_backfills WHERE {where} ORDER BY effective_tokens DESC, updated_at DESC",
-            params,
-        ).fetchall()
-        items = [{**dict(r), "is_fork_adjusted": bool(r["is_fork_adjusted"])} for r in rows]
+            f"SELECT * FROM historical_backfills {where} ORDER BY effective_tokens DESC, updated_at DESC",
+            (s_date, e_date) if where else (),
+        )
+        items = []
+        for row in rows:
+            if row["task_id"] in exclude_set:
+                continue
+            hits = _task_match(branches, row, row["model_canonical"])
+            if row["task_id"] in manual_set or hits:
+                items.append({**dict(row), "is_fork_adjusted": bool(row["is_fork_adjusted"]), "match_evidence": hits})
         summary = {
             "source_kind": "historical_backfill",
             "thread_count": len(items),
@@ -4383,7 +4469,7 @@ class UsageAggregator:
     ) -> dict[str, Any]:
         """Aggregate usage, 5-bucket tokens, and 3-way costs across an ad-hoc or saved bundle of tasks (strictly deduplicated by event_id)."""
         use_date_filter = bool(start_date and start_date != "all") or bool(end_date and end_date != "all")
-        s_date, e_date = self.resolve_range(start_date, end_date) if use_date_filter else ("all", "all")
+        s_date, e_date = self._task_range(start_date, end_date) if use_date_filter else ("all", "all")
 
         eff_exclude = exclude_task_ids if exclude_task_ids is not None else ((bundle_meta or {}).get("exclude_task_ids") or [])
         eff_exclude_list = list(dict.fromkeys(str(x).strip() for x in eff_exclude if str(x).strip()))
@@ -4396,13 +4482,24 @@ class UsageAggregator:
                 str(r["account_id"]): str(r["display_name"] or r["account_id"])
                 for r in conn.execute("SELECT account_id, display_name FROM accounts").fetchall()
             }
-            root_ids, expanded_ids, match_source = self._resolve_bundle_task_ids(
+            root_owner, match_source, evidence = self._resolve_bundle_task_ids(
                 conn,
                 task_ids or [],
                 keyword_query,
                 include_children=include_children,
                 exclude_task_ids=eff_exclude_list,
+                s_date=s_date, e_date=e_date,
             )
+            expanded_ids = set(root_owner)
+            root_ids = set(root_owner.values())
+            selection_scope = {
+                "timezone": self.db.timezone_name,
+                "date_basis": "local_date_inclusive",
+                "keyword_scope": "task_in_range",
+                "cost_scope": "all_in_range_events_after_time_windows",
+                "include_children": include_children,
+                "exclusion_priority": "exclude_before_expansion",
+            }
 
             excluded_tasks_meta: list[dict[str, Any]] = []
             if eff_exclude_list:
@@ -4470,6 +4567,7 @@ class UsageAggregator:
             if not expanded_ids:
                 return {
                     "bundle": bundle_meta,
+                    "selection_scope": selection_scope,
                     "range": {"start_date": s_date, "end_date": e_date},
                     "exchange_rate_cny_per_usd": self.db.pricing.fx,
                     "keywords": self._split_keywords(keyword_query),
@@ -4492,24 +4590,19 @@ class UsageAggregator:
             ).fetchall()
             task_meta = {str(r["task_id"]): dict(r) for r in task_meta_rows}
 
-            # Map each expanded child task up to its nearest matched root ancestor (for clean task-level roll-up)
-            root_owner: dict[str, str] = {}
-            for tid in expanded_ids:
-                if tid in root_ids:
-                    root_owner[tid] = tid
-                else:
+            # A child-specific window overrides inherited limits, through any depth.
+            effective_windows = {}
+            if clean_windows:
+                for tid, owner in root_owner.items():
                     cur = tid
-                    seen = {cur}
-                    while cur in task_meta:
-                        pid = task_meta[cur].get("parent_task_id")
-                        if not pid or pid in seen:
-                            break
-                        seen.add(pid)
-                        if pid in root_ids:
-                            root_owner[tid] = pid
-                            break
-                        cur = pid
-                    root_owner.setdefault(tid, tid)
+                    trail = []
+                    while cur != owner and cur not in clean_windows and cur not in effective_windows:
+                        trail.append(cur)
+                        cur = task_meta[cur]["parent_task_id"]
+                    window = clean_windows.get(cur) or effective_windows.get(cur)
+                    effective_windows[cur] = window
+                    for child in trail:
+                        effective_windows[child] = window
 
             ev_where = f"e.task_id IN ({ph})"
             ev_params: list[Any] = list(expanded_ids)
@@ -4534,6 +4627,7 @@ class UsageAggregator:
 
             ev_split = credit_ledger["event_split"]
             seen_events: set[str] = set()
+            used_tasks: set[str] = set()
             totals = dict(empty_totals)
             active_days_set: set[str] = set()
             by_agent: dict[str, dict[str, Any]] = {}
@@ -4550,7 +4644,7 @@ class UsageAggregator:
                 tid = str(r["task_id"])
                 owner_tid = root_owner.get(tid, tid)
                 occ = str(r["occurred_at"] or "")
-                tw = clean_windows.get(tid) or clean_windows.get(owner_tid)
+                tw = effective_windows.get(tid)
                 if tw:
                     sa = tw.get("start_at")
                     ea = tw.get("end_at")
@@ -4558,6 +4652,7 @@ class UsageAggregator:
                         continue
                     if ea and (not occ or occ > ea):
                         continue
+                used_tasks.add(tid)
                 ag_raw = str(r["agent_id"] or "")
                 ag_group = "kimi" if ag_raw in ("kimi-work", "kimi-code") else ag_raw
                 aid = str(r["account_id"] or "")
@@ -4735,6 +4830,11 @@ class UsageAggregator:
                 if occ and (not t_slot["last_active_at"] or occ > t_slot["last_active_at"]):
                     t_slot["last_active_at"] = occ
 
+            # Match counts describe the rows actually billed in this slice.
+            totals["matched_root_tasks"] = len(by_task)
+            totals["expanded_child_tasks"] = sum(len(row["child_ids"]) for row in by_task.values())
+            # A displayed owner may have no events of its own after window filtering.
+            totals["total_tasks_with_children"] = len(used_tasks)
             tot_tok = totals["total_tokens"]
             totals["cache_hit_rate"] = _safe_cache_rate(totals["input_uncached"], totals["cache_read"])
             totals["overhead_ratio"] = round((totals["overhead_tokens"] / tot_tok) * 100.0, 2) if tot_tok > 0 else 0.0
@@ -4806,6 +4906,12 @@ class UsageAggregator:
                         "project_name": t["project_name"],
                         "workspace_path": t["workspace_path"],
                         "match_source": t["match_source"],
+                        "match_evidence": evidence.get(t["task_id"], []),
+                        "children": [
+                            {"task_id": child, "match_source": match_source.get(child, "inherited"),
+                             "match_evidence": evidence.get(child, []), "time_window": effective_windows.get(child)}
+                            for child in sorted(t["child_ids"])
+                        ],
                         "time_window": t["time_window"],
                         "child_count": len(t["child_ids"]),
                         "models": sorted(t["models"]),
@@ -4824,6 +4930,7 @@ class UsageAggregator:
 
             return {
                 "bundle": bundle_meta,
+                "selection_scope": selection_scope,
                 "range": {"start_date": s_date, "end_date": e_date},
                 "exchange_rate_cny_per_usd": self.db.pricing.fx,
                 "keywords": self._split_keywords(keyword_query),

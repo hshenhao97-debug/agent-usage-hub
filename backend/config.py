@@ -75,7 +75,7 @@ def merge_pricing_defaults_in_memory(current: dict[str, Any]) -> dict[str, Any]:
     if "exchange_rate_aud_per_usd" not in merged and "exchange_rate_aud_per_usd" in defaults:
         merged["exchange_rate_aud_per_usd"] = defaults["exchange_rate_aud_per_usd"]
 
-    for section in ("default_context_windows", "canonical_aliases", "models"):
+    for section in ("default_context_windows", "canonical_aliases", "models", "pricing_sources"):
         def_map = defaults.get(section)
         if not isinstance(def_map, dict):
             continue

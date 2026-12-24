@@ -162,10 +162,10 @@ PROVIDER_DIRECTORY: dict[str, dict[str, Any]] = {
         "console_url": "https://bailian.console.aliyun.com/",
         "billing": "subscription",
         "query": {
-            "kind": "budget",
-            "reachable": False,
-            "via": "local_estimate",
-            "note": "阿里云百炼订阅池按月度预算与本地用量估算",
+            "kind": "quota",
+            "reachable": True,
+            "via": "bl usage token-plan --output json",
+            "note": "自动读取已登录的阿里云百炼 Token Plan 月度配额真值（不可用时回退月度预算估算）",
         },
     },
     "xai": {
@@ -228,6 +228,14 @@ QUOTA_SOURCE_META: dict[str, dict[str, Any]] = {
         "via": "agy usage --json",
         "note": "暂未检测到本机 Antigravity 登录状态，可通过「校准」手动更新双池余量",
         "default_account_id": "antigravity-plan",
+    },
+    "bailian_token_plan_cli": {
+        "provider": "dashscope-coding",
+        "reachable": True,
+        "kind": "quota",
+        "via": "bl usage token-plan --output json",
+        "note": "暂未检测到本机 bl 登录态或 ACL 受阻，暂按月度预算估算",
+        "default_account_id": "dashscope-token-plan",
     },
     "codex_embedded": {
         "provider": "openai-codex",

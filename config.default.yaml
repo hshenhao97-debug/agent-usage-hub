@@ -89,7 +89,7 @@ accounts:
     linked_agents: ["hanako"]
     routing:
       providers: ["dashscope-coding", "dashscope-token-plan"]
-    quota_source: "budget_estimate"
+    quota_source: "bailian_token_plan_cli"
     monthly_fee: 0.0
     fee_currency: "CNY"
     fee_configured: false

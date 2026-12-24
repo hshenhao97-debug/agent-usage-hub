@@ -8,6 +8,7 @@ import {
   fmtCountdown,
   fmtNativeMoney,
   fmtRelativeAgo,
+  fmtResetBjt,
   fmtTokens,
   sourceKindLabel,
 } from '../format';
@@ -25,6 +26,7 @@ function windowLabel(name: string): string {
     '7d_weekly': '7天额度',
     '7d_gemini': 'Gemini 周额度',
     '7d_claude': '第三方模型周额度',
+    monthly_quota: '月度配额',
     cash_balance: '账户余额',
     promo_credit: '订阅赠金',
     monthly_budget: '本月预算进度',
@@ -321,7 +323,7 @@ export const QuotaCard: React.FC<Props> = ({ account, isDark, onCalibrate, reord
                               ? 'text-amber-400'
                               : 'text-emerald-400';
                           return (
-                            <span>
+                            <span title={`已用 ${w.used_value.toFixed(2)}% · 剩 ${remPct.toFixed(2)}%`}>
                               已用 {w.used_value.toFixed(1)}% ·{' '}
                               <span className={remCls}>剩 {remPct.toFixed(1)}%</span>
                             </span>
@@ -342,9 +344,11 @@ export const QuotaCard: React.FC<Props> = ({ account, isDark, onCalibrate, reord
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
-                    <span className="inline-flex items-center gap-1">
+                    <span className="inline-flex flex-wrap items-center gap-1">
                       <span className={`rounded px-1 py-0.5 text-[10px] ${isDark ? 'bg-slate-800/90 text-slate-400' : 'bg-slate-100 text-slate-600'}`}>
-                        {sourceKindLabel(w.source_kind)}
+                        {w.window_name === 'monthly_quota' && w.extra?.source_cli
+                          ? '官方CLI实测'
+                          : sourceKindLabel(w.source_kind)}
                       </span>
                       {(() => {
                         const warnState = w.probe_warning?.evidence_state || w.evidence_state;
@@ -385,17 +389,42 @@ export const QuotaCard: React.FC<Props> = ({ account, isDark, onCalibrate, reord
                           </span>
                         )}
                     </span>
-                    <span className="inline-flex items-center gap-1 tabular-nums">
+                    <span
+                      className="inline-flex items-center gap-1 tabular-nums"
+                      title={w.resets_at ? `北京时间 ${fmtResetBjt(w.resets_at, true)} 重置` : undefined}
+                    >
                       {w.resets_at ? (
                         <>
-                          <Clock className="h-3 w-3" />
-                          {fmtCountdown(w.resets_at)}重置
+                          <Clock className="h-3 w-3 shrink-0" />
+                          {w.window_name === 'monthly_quota'
+                            ? `${fmtResetBjt(w.resets_at)} · ${fmtCountdown(w.resets_at)}重置`
+                            : `${fmtCountdown(w.resets_at)}重置`}
                         </>
                       ) : w.estimated_depletion_at ? (
                         <>预计 {fmtCountdown(w.estimated_depletion_at)}用完</>
                       ) : null}
                     </span>
                   </div>
+                  {w.window_name === 'monthly_quota' &&
+                    (Number(w.extra?.month_tokens || 0) > 0 || w.extra?.month_equiv_amount !== undefined) && (
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 tabular-nums">
+                        <span>
+                          本月账本 {fmtTokens(Number(w.extra?.month_tokens || 0))} · 等效{' '}
+                          <strong className={isDark ? 'text-slate-300' : 'text-slate-700'}>
+                            {fmtNativeMoney(w.extra?.month_equiv_amount, w.extra?.month_equiv_currency || 'CNY')}
+                          </strong>
+                          {w.extra?.monthly_budget
+                            ? ` / ${fmtNativeMoney(w.extra.monthly_budget, w.extra?.month_equiv_currency || 'CNY')}`
+                            : ''}
+                        </span>
+                      </div>
+                    )}
+                  {(w.source_kind === 'budget_estimate' || w.window_name === 'monthly_quota') &&
+                    w.probe_warning?.evidence_reason && (
+                      <div className="break-words text-[10px] leading-snug text-amber-400/90">
+                        {w.probe_warning.evidence_reason}
+                      </div>
+                    )}
                 </div>
               );
             })

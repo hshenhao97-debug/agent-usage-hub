@@ -29,6 +29,7 @@ default_context_windows:
   claude-sonnet-5: 1000000
   claude-sonnet-4-6: 1000000
   claude-fable-5: 1000000
+  claude-fable-5-2: 1000000
   claude-haiku-4-5: 200000
   kimi-k3.1-pro: 1000000
   kimi-k3.1-pro-highspeed: 1048576
@@ -87,6 +88,9 @@ canonical_aliases:
   claude-opus-5-5-low: claude-opus-5-5
   claude-sonnet-5-5-high: claude-sonnet-5-5
   claude-sonnet-5-5-medium: claude-sonnet-5-5
+  claude-fable-5.2: claude-fable-5-2
+  claude-fable-5-1: claude-fable-5
+  claude-fable-5.1: claude-fable-5
   gemini-4-carbon-high: gemini-4-carbon
   gemini-4-carbon-medium: gemini-4-carbon
   gemini-4-carbon-low: gemini-4-carbon
@@ -103,7 +107,9 @@ canonical_aliases:
 
 # 单价定义（单位：每 1,000,000 tokens）
 # 字段：currency(USD|CNY), input, cache_read, cache_write, output
-# 可选 off_peak: { tz: "Asia/Shanghai", start: "00:30", end: "08:30", input, cache_read, cache_write, output }
+# 可选 effective_periods: [{ period_id, effective_from, effective_to, input, cache_read, cache_write, output, rate_rules, off_peak, note }]
+#   按 UTC 左闭右开 [effective_from, effective_to) 分段，避免新单价回溯改写历史；期间内 rate_rules / off_peak 彼此隔离。
+# 可选 off_peak: { tz: "Asia/Shanghai", start: "00:30", end: "08:30", multiplier: 0.5 或显式 input/cache_read/cache_write/output }
 # 核价依据见 PRICING.md。rate_rules 的 min_input 含下界，生效区间按 UTC 左闭右开。
 models:
   gpt-6.3-astra:
@@ -182,49 +188,131 @@ models:
     cache_read: 0.15
     cache_write: 3.00
     output: 15.00
-    rate_rules:
-      - from_utc: "2027-01-12T00:00:00Z"
-        rates: {cache_write: 3.75}
+    effective_periods:
+      - period_id: standard-2026-12
+        effective_from: null
+        effective_to: "2027-01-12T00:00:00Z"
+        input: 3.00
+        cache_read: 0.15
+        cache_write: 3.00
+        output: 15.00
+        note: "独立缓存写入费生效前（1.0× input）"
+      - period_id: cache-write-surcharge-2027-01
+        effective_from: "2027-01-12T00:00:00Z"
+        effective_to: null
+        input: 3.00
+        cache_read: 0.15
+        cache_write: 3.75
+        output: 15.00
+        note: "2027-01-12 UTC 起独立缓存写入 1.25×"
   gemini-4-hydrogen:
     currency: USD
     input: 1.50
     cache_read: 0.075
     cache_write: 1.50
     output: 7.50
-    rate_rules:
-      - from_utc: "2027-01-12T00:00:00Z"
-        rates: {cache_write: 1.875}
+    effective_periods:
+      - period_id: standard-2026-12
+        effective_from: null
+        effective_to: "2027-01-12T00:00:00Z"
+        input: 1.50
+        cache_read: 0.075
+        cache_write: 1.50
+        output: 7.50
+        note: "独立缓存写入费生效前（1.0× input）"
+      - period_id: cache-write-surcharge-2027-01
+        effective_from: "2027-01-12T00:00:00Z"
+        effective_to: null
+        input: 1.50
+        cache_read: 0.075
+        cache_write: 1.875
+        output: 7.50
+        note: "2027-01-12 UTC 起独立缓存写入 1.25×"
   gemini-4-argon:
     currency: USD
     input: 4.00
     cache_read: 0.20
     cache_write: 4.00
     output: 20.00
-    rate_rules:
-      - until_utc: "2026-12-01T00:00:00Z"
-        rates: {input: 2, cache_read: 0.1, cache_write: 2, output: 10}
-      - from_utc: "2027-01-12T00:00:00Z"
-        rates: {cache_write: 5}
+    effective_periods:
+      - period_id: launch-promo-2026-11
+        effective_from: null
+        effective_to: "2026-12-01T00:00:00Z"
+        input: 2.00
+        cache_read: 0.10
+        cache_write: 2.00
+        output: 10.00
+        note: "首发优惠价，截至 2026-11-30 23:59:59 UTC"
+      - period_id: standard-2026-12
+        effective_from: "2026-12-01T00:00:00Z"
+        effective_to: "2027-01-12T00:00:00Z"
+        input: 4.00
+        cache_read: 0.20
+        cache_write: 4.00
+        output: 20.00
+        note: "正式标准价（独立缓存写入费生效前）"
+      - period_id: cache-write-surcharge-2027-01
+        effective_from: "2027-01-12T00:00:00Z"
+        effective_to: null
+        input: 4.00
+        cache_read: 0.20
+        cache_write: 5.00
+        output: 20.00
+        note: "2027-01-12 UTC 起独立缓存写入 1.25×"
   gemini-4-carbon:
     currency: USD
     input: 4.00
     cache_read: 0.20
     cache_write: 4.00
     output: 20.00
-    rate_rules:
-      - until_utc: "2026-12-01T00:00:00Z"
-        rates: {input: 2, cache_read: 0.1, cache_write: 2, output: 10}
-      - from_utc: "2027-01-12T00:00:00Z"
-        rates: {cache_write: 5}
+    effective_periods:
+      - period_id: launch-promo-2026-11
+        effective_from: null
+        effective_to: "2026-12-01T00:00:00Z"
+        input: 2.00
+        cache_read: 0.10
+        cache_write: 2.00
+        output: 10.00
+        note: "首发优惠价，截至 2026-11-30 23:59:59 UTC"
+      - period_id: standard-2026-12
+        effective_from: "2026-12-01T00:00:00Z"
+        effective_to: "2027-01-12T00:00:00Z"
+        input: 4.00
+        cache_read: 0.20
+        cache_write: 4.00
+        output: 20.00
+        note: "正式标准价（独立缓存写入费生效前）"
+      - period_id: cache-write-surcharge-2027-01
+        effective_from: "2027-01-12T00:00:00Z"
+        effective_to: null
+        input: 4.00
+        cache_read: 0.20
+        cache_write: 5.00
+        output: 20.00
+        note: "2027-01-12 UTC 起独立缓存写入 1.25×"
   gemini-3.8-flash:
     currency: USD
     input: 0.75
     cache_read: 0.075
     cache_write: 0.75
     output: 3.75
-    rate_rules:
-      - from_utc: "2027-01-01T00:00:00Z"
-        rates: {input: 1.5, cache_read: 0.15, cache_write: 1.5, output: 7.5}
+    effective_periods:
+      - period_id: promo-2026
+        effective_from: null
+        effective_to: "2027-01-01T00:00:00Z"
+        input: 0.75
+        cache_read: 0.075
+        cache_write: 0.75
+        output: 3.75
+        note: "2026 年优惠期，截至 2026-12-31 23:59:59 UTC"
+      - period_id: standard-2027-01
+        effective_from: "2027-01-01T00:00:00Z"
+        effective_to: null
+        input: 1.50
+        cache_read: 0.15
+        cache_write: 1.50
+        output: 7.50
+        note: "2027-01-01 UTC 起恢复标准价"
   gemini-3.5-flash-lite:
     currency: USD
     input: 0.30
@@ -267,6 +355,21 @@ models:
     cache_read: 1.00
     cache_write: 12.50
     output: 50.00
+  claude-fable-5-2:
+    currency: USD
+    input: 8.00
+    cache_read: 0.20
+    cache_write: 10.00
+    output: 40.00
+    effective_periods:
+      - period_id: launch-2026-11
+        effective_from: "2026-11-09T00:00:00Z"
+        effective_to: null
+        input: 8.00
+        cache_read: 0.20
+        cache_write: 10.00
+        output: 40.00
+        note: "Claude Fable 5.2 发布价（2026-11-09 起，5m 缓存写 $10 / 读 $0.20）"
   claude-sonnet-5:
     currency: USD
     input: 2.00
@@ -511,3 +614,73 @@ models:
     cache_read: 0.10
     cache_write: 1.00
     output: 4.00
+
+# 动态价格与优惠扫描来源清单（每周巡检核对官方价表、限时促销、错峰折扣与缓存计费变更）
+pricing_sources:
+  openai:
+    display_name: OpenAI
+    currency: USD
+    urls:
+      - https://developers.openai.com/api/docs/pricing
+    models: [gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-5.6-sol]
+    watch_notes: "关注 >272K 长上下文翻倍阈值、自动前缀缓存与显式缓存写入费率变化、新一代 GPT 替代型号发布。"
+  google:
+    display_name: Google Gemini
+    currency: USD
+    urls:
+      - https://aistudio.google.com/docs/pricing
+      - https://aistudio.google.com/docs/caching
+    models: [gemini-4-neon, gemini-4-hydrogen, gemini-4-argon, gemini-4-carbon, gemini-3.8-flash, gemini-3.5-flash-lite]
+    watch_notes: "重点盯防 2027-01-01 (3.8 Flash 切价) 与 2027-01-12 (Gemini 4 独立缓存写 1.25×) 及免费/首发促销截止日。"
+  anthropic:
+    display_name: Anthropic Claude
+    currency: USD
+    urls:
+      - https://platform.claude.com/docs/en/about-claude/pricing
+    models: [claude-opus-5-5, claude-sonnet-5-5, claude-fable-5-2, claude-fable-5, claude-opus-4-8, claude-sonnet-5, claude-haiku-4-5]
+    watch_notes: "关注 5m/1h 缓存写倍率、Fast Mode 溢价及新版本（如 Fable 5.2 / Opus 5.x）降价。"
+  xai:
+    display_name: xAI Grok
+    currency: USD
+    urls:
+      - https://docs.grok.com/developers/pricing
+    models: [grok-4.7, grok-4.6, grok-4.5]
+    watch_notes: "关注 200K 分档阈值与缓存读折扣变动。"
+  moonshot:
+    display_name: Moonshot Kimi
+    currency: CNY
+    urls:
+      - https://platform.kimi.com/docs/pricing/chat
+      - https://platform.kimi.com/docs/guide/context-caching
+      - https://www.kimi.com/code/docs/kimi-code/models.html
+    models: [kimi-k3.1-pro, kimi-k3.1-pro-highspeed, kimi-k3, kimi-for-coding, kimi-k2.8]
+    watch_notes: "关注 K3.1 普速/高速档差价、Context Caching 写/读费率及 Kimi Code 后端模型映射变更。"
+  deepseek:
+    display_name: DeepSeek
+    currency: CNY
+    urls:
+      - https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+    models: [deepseek-v4-pro, deepseek-v4-flash, deepseek-v4.1-flash]
+    watch_notes: "关注工作日峰谷时段（09:00-12:00 / 14:00-18:00 CST）与 2028 年法定节假日清单续期。"
+  alibaba:
+    display_name: 阿里云百炼 Qwen
+    currency: CNY
+    urls:
+      - https://help.aliyun.com/zh/model-studio/model-pricing
+      - https://help.aliyun.com/zh/model-studio/context-cache
+    models: [qwen4-max, qwen3.8-max, qwen3.7-plus, qwen3.8-2.4t-a95b]
+    watch_notes: "区分按量 API 与 Token Plan 夜间错峰 4 折（22:00-08:00 CST）适用边界，关注 256K 阶梯价及缓存折扣。"
+  zhipu:
+    display_name: 智谱 GLM
+    currency: CNY
+    urls:
+      - https://docs.bigmodel.cn/cn/guide/start/pricing
+    models: [glm-5.4, glm-5.3]
+    watch_notes: "关注 GLM 新版发布、限时促销与缓存读取价。"
+  minimax:
+    display_name: MiniMax
+    currency: CNY
+    urls:
+      - https://platform.minimax.cn/docs/pricing/overview
+    models: [minimax-m4, minimax-m3.1-flash, minimax-m3, minimax-m2.7, minimax-m2.5]
+    watch_notes: "关注 512K 分档阈值、缓存写是否仍免费及 M4 系列调价。"

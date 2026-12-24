@@ -333,8 +333,12 @@ def test_conflicting_anchor_does_not_append_or_advance(hub):
     assert svc.get_ledger()['items'][0]['work_id'] == 'new'
 
 
-def test_host_auth_dependencies_with_work_ledger_routes(files, hub):
+def test_host_auth_dependencies_with_work_ledger_routes(files, hub, monkeypatch):
     from backend.app import create_app
+    from backend.work_ledger import extractors
+    # The host's own routes precede the test router. Its lazy service must
+    # never discover desktop transcripts, even with collectors disabled.
+    monkeypatch.setattr(extractors, 'discover_sources', lambda: {})
     svc, _ = hub
     root = files/'test-host'
     root.mkdir()
@@ -353,6 +357,8 @@ def test_host_auth_dependencies_with_work_ledger_routes(files, hub):
         assert client.get(API).status_code == 200
         assert client.post(API+'/refresh', headers={'Origin':'https://foreign.example'}, json={}).status_code == 403
         assert client.post(API+'/refresh', json={}).status_code == 200
+        with schema.transaction(app.state.get_work_ledger().path) as c:
+            assert c.execute('SELECT count(*) FROM ledger_source_cache').fetchone()[0] == 0
 
 
 def test_fee_only_day_is_materialized_without_reallocating(files):

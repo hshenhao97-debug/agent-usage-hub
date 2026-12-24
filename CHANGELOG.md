@@ -4,6 +4,30 @@ All notable public changes to **Agent Usage Hub** are documented in this file.
 
 Runtime SQLite databases and user configuration overrides live outside the repository in `~/.agent-usage-hub/` (or `AGENT_USAGE_HUB_DATA_DIR`).
 
+## [v2.1.0] - 2026-12-24
+
+### Highlights
+
+- **Flexible task bundling & cross-day accounting (`backend/aggregator.py`, `backend/app.py`)**:
+  - Unified query matching across the Tasks view, Task Bundle keywords, and separate historical backfills (space-separated `AND` across title, task ID, project name, workspace path, and in-range models; `|` / `,` / `、` / `;` `OR` branches; literal matching for platform-prefixed task IDs).
+  - Arbitrary-depth subagent expansion folded onto the highest selected ancestor with exclusion precedence, nearest-ancestor per-task time-window slicing, cycle-safe parent traversal, post-fold rounding, and in-window contributor counting.
+  - Bundle analytics expose `selection_scope`, `match_source`, `match_evidence`, and `children`, and support temporary clearing of manual picks or keywords when previewing a saved bundle.
+- **Cross-window ticket grouping & WorkLedger segment precision (`backend/work_ledger/engine.py`, `backend/work_ledger/catalog.py`)**:
+  - Groups explicit multi-segment tickets across windows when workspace directories do not match, strictly scoped by project, workspace, and bracketed/spaced site or phase qualifiers so conflicting or colliding tickets stay in the review pool instead of mis-merging.
+  - Preserves independently evidenced short work segments before rapid returns to an earlier project and tightens cross-window similarity checks while maintaining zero-error integer micro-USD conservation.
+- **Historical effective-period pricing, anti-retroactive guard & weekly scanner (`backend/pricing.py`, `backend/pricing_scanner.py`, `backend/db.py`, `backend/adapters/hanako.py`, `scripts/pricing_weekly_scan.py`, `pricing.default.yaml`, `PRICING.md`)**:
+  - Added first-class UTC `[effective_from, effective_to)` `effective_periods` with overlap/order/negative-rate validation, dynamic `off_peak.multiplier` support, and auditable `usage_events.pricing_period_id`.
+  - Replaced silent startup history overwrites on `pricing_sha256` changes with dry-run diff tracking (`hub:pricing_pending_diff_json`) plus explicit scoped recomputation (`POST /api/v1/pricing/recompute`, `dry_run=True` by default).
+  - Fixed Hanako `openai-responses` misclassifying uncached input tokens as cache-write tokens (with idempotent migration `normalize_hanako_openai_cache_writes()`).
+  - Added an SSRF-guarded weekly pricing & promotion scanner (`GET /api/v1/pricing/audit`, `GET /api/v1/pricing/scans`, `POST /api/v1/pricing/scan`, and `scripts/pricing_weekly_scan.py`) covering 9 public provider pricing pages and upcoming transition alerts.
+- **Alibaba Bailian Token Plan official CLI quota truth (`backend/adapters/quotas.py`, `backend/provider_directory.py`, `backend/aggregator.py`, `config.default.yaml`, `frontend/src/components/QuotaCard.tsx`, `frontend/src/format.ts`, `frontend/src/types.ts`)**:
+  - Added read-only `bl usage token-plan --output json` probing (isolated stdout/stderr, TTL caching, single OAuth-refresh retry, zero secret leakage) reporting official `monthly_quota` progress and reset countdowns, with seamless fallback to `monthly_budget` estimates when `bl` is unavailable.
+- **Runtime stability, non-blocking async CLI probes & safe shutdown (`backend/runtime_logging.py`, `backend/collector_manager.py`, `backend/adapters/quotas.py`, `backend/db.py`, `backend/app.py`, `run_hub_silent.pyw`)**:
+  - Added external rotating, secret-redacted runtime/crash/fault logs (`%LOCALAPPDATA%\AgentUsageHub\logs` on Windows; `~/.local/state/agent-usage-hub/logs` on Linux/macOS) with `faulthandler`, thread/asyncio exception hooks, and pre-start duplicate-port detection.
+  - Converted `/api/v1/health` to pure async (zero SQLite I/O, zero external CLI calls), moved `agy` and `bl` CLI polling to single-flight background refresh with per-window evidence caches and stale fallback, added SQLite `busy_timeout=15000` with bad-connection eviction, and unified shutdown lock ordering to prevent deadlocks.
+- **Quota observation freshness (`backend/quota_advice.py`)**:
+  - Exposed raw `observed_at` and `observed_age_seconds` per normalized quota window alongside pool-level binding/earliest timestamps, staleness age, and observation completeness without fabricating timestamps when upstream data is missing or malformed.
+
 ## [v2.0.3] - 2026-12-15 (Initial Public Open-Source Release)
 
 ### Highlights

@@ -1,19 +1,102 @@
-"""Pricing engine: model canonicalization, off-peak rates, and prompt-cache savings."""
+"""Pricing engine: model canonicalization, historical effective periods, off-peak rates, and prompt-cache savings."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from .config import ensure_runtime_files, get_zone, merge_pricing_defaults_in_memory, parse_iso_utc
+from .config import ensure_runtime_files, format_utc, get_zone, merge_pricing_defaults_in_memory, parse_iso_utc
 
 EFFORT_SUFFIX_RE = re.compile(r"-(?:tiered-)?(xhigh|high|medium|low|max)$", re.I)
+VALID_CURRENCIES = {"USD", "CNY", "AUD"}
+_NEG_INF = datetime(1, 1, 1, tzinfo=timezone.utc)
+_POS_INF = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+
+
+def _parse_optional_utc(value: Any) -> datetime | None:
+    if value in (None, ""):
+        return None
+    return parse_iso_utc(value)
+
+
+def validate_pricing_models(models: dict[str, Any]) -> list[str]:
+    """Validate rate cards and effective_periods for non-negative rates and non-overlapping UTC windows."""
+    errors: list[str] = []
+    if not isinstance(models, dict):
+        return ["models must be a mapping"]
+
+    for model_key, card in models.items():
+        if not isinstance(card, dict):
+            errors.append(f"{model_key}: rate card must be a mapping")
+            continue
+        cur = str(card.get("currency") or "USD").upper()
+        if cur not in VALID_CURRENCIES:
+            errors.append(f"{model_key}: unsupported currency '{cur}'")
+        for field in ("input", "cache_read", "cache_write", "output"):
+            val = card.get(field)
+            if val is not None:
+                try:
+                    if float(val) < 0:
+                        errors.append(f"{model_key}: negative {field} rate ({val})")
+                except (TypeError, ValueError):
+                    errors.append(f"{model_key}: non-numeric {field} rate ({val})")
+
+        periods = card.get("effective_periods")
+        if periods is None:
+            continue
+        if not isinstance(periods, list):
+            errors.append(f"{model_key}: effective_periods must be a list")
+            continue
+
+        spans: list[tuple[datetime, datetime, str]] = []
+        seen_ids: set[str] = set()
+        for idx, p in enumerate(periods):
+            if not isinstance(p, dict):
+                errors.append(f"{model_key}: effective_periods[{idx}] must be a mapping")
+                continue
+            pid = str(p.get("period_id") or f"period_{idx}")
+            if pid in seen_ids:
+                errors.append(f"{model_key}: duplicate period_id '{pid}'")
+            seen_ids.add(pid)
+
+            p_cur = str(p.get("currency") or cur).upper()
+            if p_cur not in VALID_CURRENCIES:
+                errors.append(f"{model_key}/{pid}: unsupported currency '{p_cur}'")
+            for field in ("input", "cache_read", "cache_write", "output"):
+                val = p.get(field)
+                if val is not None:
+                    try:
+                        if float(val) < 0:
+                            errors.append(f"{model_key}/{pid}: negative {field} rate ({val})")
+                    except (TypeError, ValueError):
+                        errors.append(f"{model_key}/{pid}: non-numeric {field} rate ({val})")
+
+            try:
+                start_dt = _parse_optional_utc(p.get("effective_from")) or _NEG_INF
+                end_dt = _parse_optional_utc(p.get("effective_to")) or _POS_INF
+            except Exception as exc:
+                errors.append(f"{model_key}/{pid}: invalid effective_from/effective_to ({exc})")
+                continue
+
+            if start_dt >= end_dt:
+                errors.append(f"{model_key}/{pid}: effective_from must be strictly before effective_to")
+                continue
+            spans.append((start_dt, end_dt, pid))
+
+        spans.sort(key=lambda item: (item[0], item[1]))
+        for i in range(1, len(spans)):
+            prev_s, prev_e, prev_id = spans[i - 1]
+            cur_s, cur_e, cur_id = spans[i]
+            if max(prev_s, cur_s) < min(prev_e, cur_e):
+                errors.append(f"{model_key}: overlapping effective_periods '{prev_id}' and '{cur_id}'")
+
+    return errors
 
 
 class PricingEngine:
@@ -44,6 +127,12 @@ class PricingEngine:
         self.models: dict[str, dict[str, Any]] = {
             str(k).lower(): dict(v) for k, v in (raw.get("models") or {}).items() if isinstance(v, dict)
         }
+        self.sources: dict[str, dict[str, Any]] = {
+            str(k).lower(): dict(v) for k, v in (raw.get("pricing_sources") or {}).items() if isinstance(v, dict)
+        }
+
+    def validate(self) -> list[str]:
+        return validate_pricing_models(self.models)
 
     def to_usd(self, amount: float, currency: str | None) -> float:
         cur = str(currency or "USD").upper()
@@ -54,6 +143,9 @@ class PricingEngine:
         return amount
 
     def save(self, new_models: dict[str, dict[str, Any]], exchange_rate: float | None = None) -> None:
+        errs = validate_pricing_models(new_models)
+        if errs:
+            raise ValueError("Invalid pricing configuration: " + "; ".join(errs[:5]))
         raw = dict(self.config)
         if exchange_rate is not None and exchange_rate > 0:
             raw["exchange_rate_cny_per_usd"] = float(exchange_rate)
@@ -210,40 +302,166 @@ class PricingEngine:
                                             output_total, occurred_at, is_subscription)
         return detail["cost_usd"], detail["cache_savings_usd"], detail["pricing_tier"]
 
+    @staticmethod
+    def _select_effective_period(base_card: dict[str, Any], dt_utc: datetime) -> tuple[dict[str, Any], str]:
+        """Resolve an optional half-open UTC [effective_from, effective_to) period without mutating base_card."""
+        periods = base_card.get("effective_periods")
+        if not isinstance(periods, list) or not periods:
+            return base_card, "base"
+
+        for idx, p in enumerate(periods):
+            if not isinstance(p, dict):
+                continue
+            start_dt = _parse_optional_utc(p.get("effective_from"))
+            end_dt = _parse_optional_utc(p.get("effective_to"))
+            if start_dt is not None and dt_utc < start_dt:
+                continue
+            if end_dt is not None and dt_utc >= end_dt:
+                continue
+
+            merged = dict(base_card)
+            for field in ("currency", "input", "cache_read", "cache_write", "output"):
+                if field in p and p[field] is not None:
+                    merged[field] = p[field]
+            if "rate_rules" in p:
+                merged["rate_rules"] = p["rate_rules"] or []
+            elif p.get("inherit_rate_rules") is False:
+                merged["rate_rules"] = []
+            if "off_peak" in p:
+                merged["off_peak"] = p["off_peak"]
+            period_id = str(p.get("period_id") or f"period_{idx}")
+            return merged, period_id
+
+        return base_card, "base"
+
+    def list_upcoming_transitions(
+        self,
+        as_of_utc: datetime | None = None,
+        lookahead_days: int = 45,
+        holiday_warn_days: int = 90,
+    ) -> list[dict[str, Any]]:
+        """List scheduled rate changes, promo expirations, and holiday-calendar endings within lookahead window."""
+        now_dt = as_of_utc or datetime.now(timezone.utc)
+        horizon = now_dt + timedelta(days=max(1, int(lookahead_days)))
+        holiday_horizon = now_dt + timedelta(days=max(1, int(holiday_warn_days)))
+        events: list[dict[str, Any]] = []
+
+        for model_key, card in sorted(self.models.items()):
+            if model_key == "default":
+                continue
+            periods = card.get("effective_periods")
+            if isinstance(periods, list):
+                for idx, p in enumerate(periods):
+                    if not isinstance(p, dict):
+                        continue
+                    pid = str(p.get("period_id") or f"period_{idx}")
+                    note = str(p.get("note") or "")
+                    for kind, field in (("period_start", "effective_from"), ("period_end", "effective_to")):
+                        dt = _parse_optional_utc(p.get(field))
+                        if dt is not None and now_dt < dt <= horizon:
+                            days_left = round((dt - now_dt).total_seconds() / 86400.0, 1)
+                            events.append(
+                                {
+                                    "model": model_key,
+                                    "kind": kind,
+                                    "period_id": pid,
+                                    "effective_at": format_utc(dt),
+                                    "days_until": days_left,
+                                    "urgent": days_left <= 14.0,
+                                    "note": note,
+                                }
+                            )
+            for idx, rule in enumerate(card.get("rate_rules") or ()):
+                if not isinstance(rule, dict):
+                    continue
+                for kind, field in (("rule_start", "from_utc"), ("rule_end", "until_utc")):
+                    dt = _parse_optional_utc(rule.get(field))
+                    if dt is not None and now_dt < dt <= horizon:
+                        days_left = round((dt - now_dt).total_seconds() / 86400.0, 1)
+                        events.append(
+                            {
+                                "model": model_key,
+                                "kind": kind,
+                                "period_id": f"rule_{idx}",
+                                "effective_at": format_utc(dt),
+                                "days_until": days_left,
+                                "urgent": days_left <= 14.0,
+                                "note": f"rate_rules[{idx}] {field}",
+                            }
+                        )
+            off_peak = card.get("off_peak")
+            if isinstance(off_peak, dict):
+                holidays = off_peak.get("holidays") or []
+                if isinstance(holidays, list) and holidays:
+                    try:
+                        max_h = max(str(d) for d in holidays if d)
+                        max_dt = parse_iso_utc(f"{max_h}T23:59:59Z")
+                        if max_dt <= holiday_horizon:
+                            days_left = round((max_dt - now_dt).total_seconds() / 86400.0, 1)
+                            events.append(
+                                {
+                                    "model": model_key,
+                                    "kind": "holiday_calendar_expiry",
+                                    "period_id": "off_peak_holidays",
+                                    "effective_at": format_utc(max_dt),
+                                    "days_until": days_left,
+                                    "urgent": days_left <= 30.0,
+                                    "note": f"法定节假日表仅覆盖至 {max_h}",
+                                }
+                            )
+                    except Exception:
+                        pass
+
+        events.sort(key=lambda item: (item["effective_at"] or "", item["model"], item["kind"]))
+        return events
+
     def compute_cost_detailed(
         self, model_canonical: str, input_uncached: int, cache_read: int, cache_write: int,
         output_total: int, occurred_at: str | datetime, is_subscription: bool = False,
         reported_cost_usd: float | None = None,
     ) -> dict[str, Any]:
-        card, key, fallback = self.resolve_rate_card_with_key(model_canonical)
+        base_card, key, fallback = self.resolve_rate_card_with_key(model_canonical)
         dt_utc = parse_iso_utc(occurred_at)
+        card, period_id = self._select_effective_period(base_card, dt_utc)
         # A request uses one band for all tokens. Output and reasoning never
         # count towards the prompt threshold. The three input buckets are disjoint.
         prompt = max(0, input_uncached) + max(0, cache_read) + max(0, cache_write)
-        for rule in card.get("rate_rules", ()):
+        for idx, rule in enumerate(card.get("rate_rules", ())):
+            if not isinstance(rule, dict):
+                continue
             if prompt < rule.get("min_input", 0):
                 continue
             if "from_utc" in rule and dt_utc < parse_iso_utc(rule["from_utc"]):
                 continue
             if "until_utc" in rule and dt_utc >= parse_iso_utc(rule["until_utc"]):
                 continue
-            card = {**card, **rule["rates"]}
+            card = {**card, **(rule.get("rates") or {})}
+            if period_id == "base" and ("from_utc" in rule or "until_utc" in rule):
+                period_id = str(rule.get("period_id") or f"rule_{idx}")
         off_peak = card.get("off_peak")
         tier = "standard"
         rates = card
         if isinstance(off_peak, dict) and self._is_in_off_peak(dt_utc, off_peak):
             tier = "off_peak"
-            cw_off = (
-                off_peak["cache_write"]
-                if ("cache_write" in off_peak and off_peak["cache_write"] is not None)
-                else card.get("cache_write")
-            )
+            mult = float(off_peak["multiplier"]) if off_peak.get("multiplier") is not None else None
+            base_in = float(card.get("input") or 0.0)
+            base_cr = float(card.get("cache_read") or 0.0)
+            base_cw = float(card["cache_write"]) if card.get("cache_write") is not None else base_in
+            base_out = float(card.get("output") or 0.0)
+
+            def _off_val(field: str, base_val: float) -> float:
+                if field in off_peak and off_peak[field] is not None:
+                    return float(off_peak[field])
+                if mult is not None:
+                    return round(base_val * mult, 8)
+                return base_val
+
             rates = {
                 "currency": card.get("currency", "USD"),
-                "input": off_peak.get("input", card.get("input", 0.0)),
-                "cache_read": off_peak.get("cache_read", card.get("cache_read", 0.0)),
-                "cache_write": cw_off,
-                "output": off_peak.get("output", card.get("output", 0.0)),
+                "input": _off_val("input", base_in),
+                "cache_read": _off_val("cache_read", base_cr),
+                "cache_write": _off_val("cache_write", base_cw),
+                "output": _off_val("output", base_out),
             }
 
         if is_subscription:
@@ -272,6 +490,15 @@ class PricingEngine:
             "cost_usd": reported_cost_usd if reported else round(cost_usd, 6),
             "cache_savings_usd": round(savings_usd, 6), "pricing_tier": tier,
             "cost_source": "source_reported" if reported else ("default_fallback" if fallback else "rate_card"),
-            "pricing_model_id": "" if reported else key, "reference_rate_key": key,
+            "pricing_model_id": "" if reported else key,
+            "pricing_period_id": "" if reported else period_id,
+            "reference_rate_key": key,
             "pricing_version": self.config_sha256[:12],
+            "applied_rates": {
+                "currency": currency,
+                "input": in_rate,
+                "cache_read": cr_rate,
+                "cache_write": cw_rate,
+                "output": out_rate,
+            },
         }

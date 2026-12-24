@@ -26,6 +26,7 @@ from typing import Any
 
 from .config import format_utc, get_zone, parse_iso_utc
 from .pricing import PricingEngine
+from .quota_evidence import parse_strict_iso_utc
 
 SCHEMA_VERSION = "2.0"
 
@@ -57,6 +58,15 @@ def _num(val: Any) -> float | None:
     return None
 
 
+def _parse_observed_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return parse_strict_iso_utc(raw)
+    except (OverflowError, ValueError, TypeError, OSError):
+        return None
+
+
 def _window_evidence(w: dict[str, Any], now_utc: datetime) -> tuple[str, str]:
     """Return (confidence_tier, evidence_state) for one normalized quota window."""
     source = str(w.get("source_kind") or "")
@@ -75,10 +85,13 @@ def _window_evidence(w: dict[str, Any], now_utc: datetime) -> tuple[str, str]:
                 st = str(src_w.get("evidence_state") or "").strip().lower()
                 if st:
                     all_states.append(st)
+    upstream_suspect = False
     if all_states:
         worst_upstream = max(all_states, key=lambda s: _EVIDENCE_SEVERITY.get(s, 5))
         if worst_upstream in ("contradicted", "unstable", "pending_reset", "unknown"):
             return "unknown", worst_upstream
+        if worst_upstream == "suspect":
+            upstream_suspect = True
 
     used_pct = _num(w.get("used_percent"))
     used = _num(w.get("used_value"))
@@ -118,9 +131,11 @@ def _window_evidence(w: dict[str, Any], now_utc: datetime) -> tuple[str, str]:
         return tier, "suspect"
 
     observed_raw = w.get("observed_at")
-    if observed_raw:
-        observed_at = parse_iso_utc(observed_raw)
-        if (now_utc - observed_at).total_seconds() > STALE_OBSERVATION_HOURS * 3600.0:
+    if observed_raw is not None and str(observed_raw).strip() != "":
+        observed_dt = _parse_observed_utc(observed_raw)
+        if observed_dt is None:
+            return "unknown", "unknown"
+        if (now_utc - observed_dt).total_seconds() > STALE_OBSERVATION_HOURS * 3600.0:
             return tier, "suspect"
 
     eta_raw = w.get("estimated_depletion_at")
@@ -130,6 +145,9 @@ def _window_evidence(w: dict[str, Any], now_utc: datetime) -> tuple[str, str]:
         if 0 <= hours_to_eta <= UNSTABLE_ETA_HOURS and (resets_at is None or eta < resets_at):
             # Actively draining dry before the next refresh: headroom reading is unstable.
             return tier, "unstable"
+
+    if upstream_suspect:
+        return tier, "suspect"
 
     return tier, "stable"
 
@@ -157,6 +175,19 @@ def _normalize_window(w: dict[str, Any], now_utc: datetime) -> dict[str, Any]:
     if unit.lower() == "percent" or w.get("window_name") in ("monthly_budget", "promo_credit"):
         valid_until = resets_raw
 
+    observed_raw = w.get("observed_at")
+    if isinstance(observed_raw, str):
+        observed_at = observed_raw.strip() or None
+    elif observed_raw is not None:
+        observed_at = str(observed_raw).strip() or None
+    else:
+        observed_at = None
+    observed_age_seconds: float | None = None
+    if observed_at is not None and isinstance(observed_raw, str):
+        observed_dt = _parse_observed_utc(observed_at)
+        if observed_dt is not None:
+            observed_age_seconds = round(max(0.0, (now_utc - observed_dt).total_seconds()), 1)
+
     return {
         "window_name": w.get("window_name"),
         "remaining_pct": remaining_pct,
@@ -169,6 +200,8 @@ def _normalize_window(w: dict[str, Any], now_utc: datetime) -> dict[str, Any]:
         "source_kind": w.get("source_kind"),
         "confidence_tier": tier,
         "evidence_state": evidence,
+        "observed_at": observed_at,
+        "observed_age_seconds": observed_age_seconds,
     }
 
 
@@ -496,6 +529,29 @@ def build_quota_advice(
         reset_in_hours = binding.get("reset_in_hours") if binding else None
         valid_until = binding.get("valid_until") if binding else None
 
+        valid_observed_windows = [
+            w for w in windows
+            if w.get("observed_at") is not None and w.get("observed_age_seconds") is not None
+            and _parse_observed_utc(w["observed_at"]) is not None
+        ]
+        oldest_observed_at = (
+            min(valid_observed_windows, key=lambda w: _parse_observed_utc(w["observed_at"]))["observed_at"]
+            if valid_observed_windows
+            else None
+        )
+        all_windows_observed = bool(windows) and all(
+            w.get("observed_at") is not None and w.get("observed_age_seconds") is not None
+            for w in windows
+        )
+        observed_age_seconds = (
+            max(w["observed_age_seconds"] for w in windows) if all_windows_observed else None
+        )
+        observed_at = (
+            binding.get("observed_at")
+            if binding is not None and binding.get("observed_at") is not None and binding.get("observed_age_seconds") is not None
+            else oldest_observed_at
+        )
+
         promo_raw = raw_by_name.get("promo_credit")
         grant_expiries: list[dict[str, Any]] = []
         next_expires_at: str | None = None
@@ -541,6 +597,10 @@ def build_quota_advice(
                 "next_expiry_days_remaining": next_expiry_days,
                 "cash_overflow_risk": cash_overflow,
                 "risk_level": risk_level,
+                "observed_at": observed_at,
+                "oldest_observed_at": oldest_observed_at,
+                "observed_age_seconds": observed_age_seconds,
+                "all_windows_observed": all_windows_observed,
             }
         )
 

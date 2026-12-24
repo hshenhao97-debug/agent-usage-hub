@@ -64,12 +64,17 @@ export async function apiGet<T>(
   return (await resp.json()) as T;
 }
 
-export async function apiPost<T>(path: string, body: any): Promise<T> {
+export async function apiPost<T>(
+  path: string,
+  body: any,
+  options?: { signal?: AbortSignal }
+): Promise<T> {
   const resp = await fetch(buildApiUrl(path), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     credentials: 'same-origin',
     body: JSON.stringify(body),
+    signal: options?.signal,
   });
   if (!resp.ok) {
     throw new ApiError(resp.status, `HTTP ${resp.status}: ${await resp.text()}`);

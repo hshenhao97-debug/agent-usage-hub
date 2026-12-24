@@ -17,7 +17,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from ..billing import daily_subscription_fixed_micro, micro_to_usd
-from ..fuzzy_search import match_query as fuzzy_match_query
+from ..fuzzy_search import compile_query, match_compiled_doc, prepare_doc
 from . import schema
 from .catalog import PENDING, hub_dir, load_catalog, read_yaml
 from .engine import (ConservationError, IDLE_MS, _account_cfg, _configured_starts,
@@ -399,6 +399,7 @@ class WorkLedgerService:
         self._users, self._closing = 0, False
         self._future, self._full, self._closed = None, False, False
         self._filtered = lru_cache(maxsize=32)(self._filter_snapshot)
+        self._search_index = lru_cache(maxsize=4)(self._build_search_index)
         self._resources = ExitStack()
         try:
             self._resources.enter_context(schema.writer_lease(self.path))
@@ -423,6 +424,7 @@ class WorkLedgerService:
             self._closed = True
         self._resources.close()  # executor drains before WAL connection and writer lease close
         self._filtered.cache_clear()
+        self._search_index.cache_clear()
 
     def _request(self, full=False):
         with self._mu:
@@ -602,6 +604,42 @@ class WorkLedgerService:
             visible = self.refresh()['revision']
         return dict(override_id=rid, revision=rev, action=action)
 
+    def _build_search_index(self, rid):
+        """Build once per immutable published run_id to avoid rescanning tens of thousands of segment rows per query."""
+        with schema.transaction(self.path) as c:
+            item_rows = c.execute(
+                'SELECT work_id, title, sector FROM ledger_work_items WHERE run_id=?',
+                (rid,),
+            ).fetchall()
+            seg_fields: dict[str, list[str]] = defaultdict(list)
+            seen_seg: dict[str, set[str]] = defaultdict(set)
+            for sr in c.execute(
+                'SELECT work_id, title, matched_anchor, evidence_snippet_redacted FROM ledger_segments WHERE run_id=?',
+                (rid,),
+            ):
+                wid_s = sr['work_id']
+                seen = seen_seg[wid_s]
+                arr = seg_fields[wid_s]
+                for raw_v in (
+                    sr['title'],
+                    sr['matched_anchor'],
+                    str(sr['evidence_snippet_redacted'])[:240] if sr['evidence_snippet_redacted'] else None,
+                ):
+                    if raw_v:
+                        txt = str(raw_v).strip()
+                        if txt and txt not in seen:
+                            seen.add(txt)
+                            arr.append(txt)
+            entries = []
+            for ir in item_rows:
+                wid_i = ir['work_id']
+                primary_vals = (ir['title'], ir['sector'], wid_i)
+                primary_doc = prepare_doc(('p', v) for v in primary_vals)
+                deep_vals = (*primary_vals, *seg_fields.get(wid_i, ()))
+                deep_doc = prepare_doc(('d', v) for v in deep_vals)
+                entries.append((wid_i, ir['sector'], primary_doc, deep_doc))
+            return tuple(entries)
+
     def _filter_snapshot(self, rid, low, high, sector, search):
         # Published rows are immutable. The run ID is part of the bounded derived-response cache key.
         where = 'd.run_id=? AND d.day BETWEEN ? AND ?'
@@ -610,38 +648,24 @@ class WorkLedgerService:
             where += ' AND i.sector=?'
             args.append(sector)
         search_clean = str(search or '').strip()
-        with schema.transaction(self.path) as c:
-            matched_scores: dict[str, float] | None = None
-            if search_clean:
-                item_rows = c.execute(
-                    'SELECT work_id, title, sector FROM ledger_work_items WHERE run_id=?'
-                    + (' AND sector=?' if sector else ''),
-                    ([rid, sector] if sector else [rid]),
-                ).fetchall()
-                seg_fields: dict[str, list[str]] = defaultdict(list)
-                for sr in c.execute(
-                    'SELECT work_id, title, matched_anchor, evidence_snippet_redacted FROM ledger_segments WHERE run_id=?',
-                    (rid,),
-                ):
-                    wid_s = sr['work_id']
-                    if sr['title']:
-                        seg_fields[wid_s].append(str(sr['title']))
-                    if sr['matched_anchor']:
-                        seg_fields[wid_s].append(str(sr['matched_anchor']))
-                    if sr['evidence_snippet_redacted']:
-                        seg_fields[wid_s].append(str(sr['evidence_snippet_redacted'])[:240])
+        matched_scores: dict[str, float] | None = None
+        if search_clean:
+            compiled = compile_query(search_clean)
+            if compiled.branches:
                 matched_scores = {}
-                for ir in item_rows:
-                    wid_i = ir['work_id']
-                    primary_sc = fuzzy_match_query(search_clean, [ir['title'], ir['sector'], wid_i])
+                for wid_i, item_sector, primary_doc, deep_doc in self._search_index(rid):
+                    if sector and item_sector != sector:
+                        continue
+                    primary_sc = match_compiled_doc(compiled, primary_doc)
                     if primary_sc > 0.0:
                         matched_scores[wid_i] = 1.0 + primary_sc
                     else:
-                        deep_sc = fuzzy_match_query(search_clean, [ir['title'], ir['sector'], wid_i, *seg_fields.get(wid_i, ())])
+                        deep_sc = match_compiled_doc(compiled, deep_doc)
                         if deep_sc > 0.0:
                             matched_scores[wid_i] = deep_sc * 0.6
                 if not matched_scores:
                     return _json(dict(items=[], sectors=[], totals=_totals(_empty(), 0, 0), months=[]))
+        with schema.transaction(self.path) as c:
             rows = c.execute(f'''SELECT d.*,i.title,i.sector,s.agent_id,s.is_bridge_child FROM ledger_segment_days d
                 JOIN ledger_work_items i USING(run_id,work_id) JOIN ledger_segments s USING(run_id,segment_id)
                 WHERE {where}''', args)

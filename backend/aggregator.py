@@ -17,7 +17,15 @@ from .billing import daily_subscription_fixed_usd as _billing_daily_sub_fixed_us
 from .billing import replay_promo_credit_ledger
 from .config import format_utc, get_zone, parse_iso_utc, to_local_date_hour
 from .db import UsageDatabase
-from .fuzzy_search import match_query as fuzzy_match_query, parse_query_branches
+from .fuzzy_search import (
+    CompiledQuery,
+    PreparedDoc,
+    compile_query,
+    match_compiled_with_evidence,
+    match_query as fuzzy_match_query,
+    parse_query_branches,
+    prepare_doc,
+)
 from .quota_evidence import classify_confidence_tier, parse_strict_iso_utc
 from .provider_directory import (
     detect_installed_agents,
@@ -137,30 +145,54 @@ def _task_owners(expanded: set[str], selected: set[str], parents: dict[str, str]
     return owners
 
 
-def _task_match(branches, row, models_csv):
+_TASK_DOC_CACHE_LOCK = threading.Lock()
+_TASK_DOC_CACHE: dict[tuple[str, str, str, str, str], PreparedDoc] = {}
+_TASK_DOC_CACHE_MAX = 16000
+
+
+def _get_prepared_task_doc(row, models_csv) -> PreparedDoc:
+    title = str(row["title"] or "")
+    task_id = str(row["task_id"] or "")
+    project_name = str(row["project_name"] or "")
+    workspace_path = str(row["workspace_path"] or "")
+    models_str = str(models_csv or "")
+    key = (title, task_id, project_name, workspace_path, models_str)
+    with _TASK_DOC_CACHE_LOCK:
+        cached = _TASK_DOC_CACHE.get(key)
+        if cached is not None:
+            return cached
+    fields: list[tuple[str, str | None]] = [
+        ("title", title),
+        ("task_id", task_id),
+        ("project_name", project_name),
+        ("workspace_path", workspace_path),
+    ]
+    if models_str:
+        for model in sorted(set(models_str.split(","))):
+            if model:
+                fields.append(("model", model))
+    doc = prepare_doc(fields)
+    with _TASK_DOC_CACHE_LOCK:
+        if len(_TASK_DOC_CACHE) >= _TASK_DOC_CACHE_MAX:
+            # Drop oldest half to bound memory without full cold-cache cliff.
+            for old_key in list(_TASK_DOC_CACHE.keys())[: _TASK_DOC_CACHE_MAX // 2]:
+                _TASK_DOC_CACHE.pop(old_key, None)
+        _TASK_DOC_CACHE[key] = doc
+    return doc
+
+
+def _task_match(branches_or_compiled, row, models_csv):
     """Return one complete AND branch, with the strongest field for each term."""
-    fields = [(name, row[name]) for name in ("title", "task_id", "project_name", "workspace_path")]
-    fields.extend(("model", model) for model in sorted(set((models_csv or "").split(","))) if model)
-    for branch in branches:
-        # A platform-prefixed task ID is a literal. Typo tolerance can select
-        # another account's task even when just one suffix character differs.
-        if any(re.match(r"^[a-z][a-z0-9_-]+:.+", tok) and
-               not any(tok in str(value).lower() for _, value in fields if value) for tok in branch):
-            continue
-        if not fuzzy_match_query(" ".join(branch), (value for _, value in fields)):
-            continue
-        evidence = []
-        for term in branch:
-            score, name, value = max(
-                ((fuzzy_match_query(term, [v]), k, v) for k, v in fields if v),
-                key=lambda hit: hit[0],
-            )
-            hit = {"term": term, "field": name, "score": score}
-            if name == "model":
-                hit["model"] = value
-            evidence.append(hit)
-        return evidence
-    return []
+    if isinstance(branches_or_compiled, CompiledQuery):
+        compiled = branches_or_compiled
+    else:
+        if not branches_or_compiled:
+            return []
+        compiled = compile_query(" | ".join(" ".join(b) for b in branches_or_compiled))
+    if not compiled.branches:
+        return []
+    doc = _get_prepared_task_doc(row, models_csv)
+    return match_compiled_with_evidence(compiled, doc)
 
 
 def _parse_task_delegation(title: str | None) -> dict[str, Any] | None:
@@ -2602,11 +2634,11 @@ class UsageAggregator:
                 params,
             ).fetchall()
 
-            branches = parse_query_branches(search_clean)
+            compiled_search = compile_query(search_clean) if search_clean else None
             evidence = {}
-            if search_clean:
+            if compiled_search and compiled_search.branches:
                 for row in rows:
-                    hits = _task_match(branches, row, row["models_csv"])
+                    hits = _task_match(compiled_search, row, row["models_csv"])
                     if hits:
                         evidence[row["task_id"]] = hits
                 rows = [row for row in rows if row["task_id"] in evidence]
@@ -2615,20 +2647,36 @@ class UsageAggregator:
             credit_ledger = self._compute_credit_ledger(conn)
             task_credit_in_range: dict[str, float] = defaultdict(float)
             credit_acct_ids = credit_ledger["credit_acct_ids"]
-            if credit_acct_ids:
+            matched_tids = [str(r["task_id"]) for r in rows]
+            if credit_acct_ids and matched_tids:
                 ev_split = credit_ledger["event_split"]
                 acct_ph = ",".join("?" for _ in credit_acct_ids)
-                cred_ev_rows = conn.execute(
-                    f"""
-                    SELECT e.task_id, e.event_id
-                    FROM usage_events e
-                    LEFT JOIN tasks t ON t.task_id = e.task_id
-                    WHERE {where_sql}
-                      AND e.account_id IN ({acct_ph})
-                      AND e.pricing_tier != 'subscription_equiv'
-                    """,
-                    [*params, *list(credit_acct_ids)],
-                ).fetchall()
+                if search_clean and len(matched_tids) <= 500:
+                    tid_ph = ",".join("?" for _ in matched_tids)
+                    cred_ev_rows = conn.execute(
+                        f"""
+                        SELECT e.task_id, e.event_id
+                        FROM usage_events e
+                        LEFT JOIN tasks t ON t.task_id = e.task_id
+                        WHERE {where_sql}
+                          AND e.task_id IN ({tid_ph})
+                          AND e.account_id IN ({acct_ph})
+                          AND e.pricing_tier != 'subscription_equiv'
+                        """,
+                        [*params, *matched_tids, *list(credit_acct_ids)],
+                    ).fetchall()
+                else:
+                    cred_ev_rows = conn.execute(
+                        f"""
+                        SELECT e.task_id, e.event_id
+                        FROM usage_events e
+                        LEFT JOIN tasks t ON t.task_id = e.task_id
+                        WHERE {where_sql}
+                          AND e.account_id IN ({acct_ph})
+                          AND e.pricing_tier != 'subscription_equiv'
+                        """,
+                        [*params, *list(credit_acct_ids)],
+                    ).fetchall()
                 for cr_row in cred_ev_rows:
                     sp = ev_split.get(str(cr_row["event_id"]))
                     if sp and sp[0] > 1e-12:
@@ -2644,7 +2692,20 @@ class UsageAggregator:
                     return "subscription"
                 return "api"
 
-            activity_by_task = {r['task_id']: r for r in conn.execute(f'''SELECT task_id, {_ACTIVITY_SQL}
+            if not matched_tids:
+                activity_by_task = {}
+            elif search_clean and len(matched_tids) <= 500:
+                tid_ph = ",".join("?" for _ in matched_tids)
+                activity_by_task = {
+                    r['task_id']: r
+                    for r in conn.execute(
+                        f'''SELECT task_id, {_ACTIVITY_SQL}
+                        FROM task_activity_daily WHERE local_date BETWEEN ? AND ? AND task_id IN ({tid_ph}) GROUP BY task_id''',
+                        (s_date, e_date, *matched_tids),
+                    )
+                }
+            else:
+                activity_by_task = {r['task_id']: r for r in conn.execute(f'''SELECT task_id, {_ACTIVITY_SQL}
                 FROM task_activity_daily WHERE local_date BETWEEN ? AND ? GROUP BY task_id''', (s_date, e_date))}
             cost_by_task = {r['task_id']: Counter({k: r[k] or 0 for k in _COST_FIELDS}) for r in rows}
             raw_map: dict[str, dict[str, Any]] = {}
@@ -4376,9 +4437,9 @@ class UsageAggregator:
         """Return owner, direct selection source and evidence. Exclusion wins."""
         manual = {str(x).strip() for x in manual_task_ids or [] if str(x).strip()}
         excluded = {str(x).strip() for x in exclude_task_ids or []}
-        branches = parse_query_branches(keyword_query or "")
+        compiled_kw = compile_query(keyword_query or "")
         evidence = {}
-        if branches:
+        if compiled_kw.branches:
             where = "" if s_date == "all" else "WHERE e.local_date BETWEEN ? AND ?"
             rows = conn.execute(f"""
                 SELECT e.task_id, COALESCE(NULLIF(t.title, ''), e.task_id) AS title,
@@ -4388,7 +4449,7 @@ class UsageAggregator:
                 {where} GROUP BY e.task_id
             """, (s_date, e_date) if where else ())
             for row in rows:
-                hits = _task_match(branches, row, row["models_csv"])
+                hits = _task_match(compiled_kw, row, row["models_csv"])
                 if hits:
                     evidence[row["task_id"]] = hits
 
@@ -4431,7 +4492,7 @@ class UsageAggregator:
         """Match historical_backfills rows for a bundle completely separate from usage_events."""
         manual_set = {str(x).strip() for x in (manual_task_ids or []) if str(x).strip()}
         exclude_set = {str(x).strip() for x in (exclude_task_ids or []) if str(x).strip()}
-        branches = parse_query_branches(keyword_query or "")
+        compiled_kw = compile_query(keyword_query or "")
         where = "WHERE local_date = '' OR local_date BETWEEN ? AND ?" if use_date_filter else ""
         rows = conn.execute(
             f"SELECT * FROM historical_backfills {where} ORDER BY effective_tokens DESC, updated_at DESC",
@@ -4441,7 +4502,7 @@ class UsageAggregator:
         for row in rows:
             if row["task_id"] in exclude_set:
                 continue
-            hits = _task_match(branches, row, row["model_canonical"])
+            hits = _task_match(compiled_kw, row, row["model_canonical"]) if compiled_kw.branches else []
             if row["task_id"] in manual_set or hits:
                 items.append({**dict(row), "is_fork_adjusted": bool(row["is_fork_adjusted"]), "match_evidence": hits})
         summary = {

@@ -6,6 +6,7 @@ import { useI18n } from '../i18n';
 import { localizeProjectName } from '../i18n/backendText';
 import { ProjectItem } from '../types';
 import { fuzzyMatchScore } from '../utils/fuzzySearch';
+import { useSmartSearch } from '../utils/useSmartSearch';
 
 interface Props {
   startDate: string;
@@ -28,7 +29,7 @@ export const ProjectsView: React.FC<Props> = ({
 }) => {
   const { lang, tr } = useI18n();
   const [projects, setProjects] = useState<ProjectItem[]>([]);
-  const [search, setSearch] = useState('');
+  const smartSearch = useSmartSearch('', { debounceMs: 250, blockSingleAscii: false });
 
   useEffect(() => {
     const ac = new AbortController();
@@ -48,7 +49,7 @@ export const ProjectsView: React.FC<Props> = ({
   }, [startDate, endDate, refreshSeq]);
 
   const filteredProjects = useMemo(() => {
-    const q = search.trim();
+    const q = smartSearch.committed.trim();
     if (!q) return projects;
     return projects
       .map((p) => ({
@@ -65,7 +66,7 @@ export const ProjectsView: React.FC<Props> = ({
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score || b.p.total_tokens - a.p.total_tokens)
       .map((x) => x.p);
-  }, [projects, search, lang]);
+  }, [projects, smartSearch.committed, lang]);
 
   return (
     <div className={`overflow-hidden rounded-xl border ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
@@ -74,7 +75,7 @@ export const ProjectsView: React.FC<Props> = ({
           <FolderKanban className="h-4 w-4 text-indigo-400" />
           <span>{tr('按工作目录汇总（跨助手投入）', 'By Workspace (Cross-Agent)')}</span>
           <span className="text-xs font-normal text-slate-400">
-            {search.trim()
+            {smartSearch.committed.trim()
               ? `${filteredProjects.length} / ${projects.length}`
               : tr('{n} 项', '{n} items', { n: projects.length })}
           </span>
@@ -83,8 +84,7 @@ export const ProjectsView: React.FC<Props> = ({
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            {...smartSearch.inputProps}
             placeholder={tr('搜索目录名、路径或模型（支持空格多词）...', 'Search workspace, path, or model...')}
             className={`w-full rounded-lg border py-1.5 pl-8 pr-7 text-xs outline-none ${
               isDark
@@ -92,10 +92,10 @@ export const ProjectsView: React.FC<Props> = ({
                 : 'border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
             }`}
           />
-          {search && (
+          {smartSearch.draft && (
             <button
               type="button"
-              onClick={() => setSearch('')}
+              onClick={() => smartSearch.clear()}
               aria-label={tr('清空搜索', 'Clear search')}
               className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
             >
@@ -123,7 +123,7 @@ export const ProjectsView: React.FC<Props> = ({
             {filteredProjects.length === 0 ? (
               <tr>
                 <td colSpan={9} className="py-14 text-center text-slate-500">
-                  {search.trim()
+                  {smartSearch.committed.trim()
                     ? tr('无匹配的项目 / 工作区', 'No matching projects or workspaces')
                     : tr('暂无项目工作区数据', 'No workspace data yet')}
                 </td>

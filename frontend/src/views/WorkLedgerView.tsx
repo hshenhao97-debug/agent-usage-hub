@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -39,6 +39,7 @@ import {
   WorkLedgerSegment,
   WorkLedgerWorkItem,
 } from '../types';
+import { useSmartSearch } from '../utils/useSmartSearch';
 
 export interface WorkLedgerViewProps {
   startDate: string;
@@ -211,7 +212,10 @@ export const WorkLedgerView: React.FC<WorkLedgerViewProps> = ({
 
   const [sectorFilter, setSectorFilter] = useState<string>('all');
   const [monthFilter, setMonthFilter] = useState<string>('all');
-  const [search, setSearch] = useState<string>('');
+  const smartSearch = useSmartSearch('', { debounceMs: 650 });
+  const lastSearchFetchAtRef = useRef<number>(0);
+  const lastQueryKeyRef = useRef<string>('');
+  const lastRefreshSeqRef = useRef<number>(refreshSeq);
   const [sortBy, setSortBy] = useState<'total_cash_usd' | 'equiv_api_usd' | 'total_tokens' | 'active_duration_ms'>('total_cash_usd');
   const [checkedItemsMap, setCheckedItemsMap] = useState<Record<string, WorkLedgerWorkItem>>({});
   const [onlyChecked, setOnlyChecked] = useState(false);
@@ -248,6 +252,9 @@ export const WorkLedgerView: React.FC<WorkLedgerViewProps> = ({
 
   const loadLedger = useCallback(
     (signal?: AbortSignal) => {
+      if (smartSearch.committed.trim()) {
+        lastSearchFetchAtRef.current = Date.now();
+      }
       setLoading(true);
       apiGet<WorkLedgerResponse>(
         'api/v1/work-ledger',
@@ -256,7 +263,7 @@ export const WorkLedgerView: React.FC<WorkLedgerViewProps> = ({
           end_date: endDate,
           sector: sectorFilter === 'all' ? undefined : sectorFilter,
           month: monthFilter === 'all' ? undefined : monthFilter,
-          search: search.trim() || undefined,
+          search: smartSearch.committed.trim() || undefined,
         },
         { signal }
       )
@@ -273,14 +280,30 @@ export const WorkLedgerView: React.FC<WorkLedgerViewProps> = ({
           if (!signal?.aborted) setLoading(false);
         });
     },
-    [startDate, endDate, sectorFilter, monthFilter, search, lang, tr]
+    [startDate, endDate, sectorFilter, monthFilter, smartSearch.committed, smartSearch.commitTick, lang, tr]
   );
 
   useEffect(() => {
+    const queryKey = JSON.stringify([
+      startDate,
+      endDate,
+      sectorFilter,
+      monthFilter,
+      smartSearch.committed,
+      smartSearch.commitTick,
+    ]);
+    const isRefreshOnly = queryKey === lastQueryKeyRef.current && refreshSeq !== lastRefreshSeqRef.current;
+    lastRefreshSeqRef.current = refreshSeq;
+    if (isRefreshOnly && smartSearch.committed.trim()) {
+      if (Date.now() - lastSearchFetchAtRef.current < 30_000) {
+        return;
+      }
+    }
+    lastQueryKeyRef.current = queryKey;
     const ac = new AbortController();
     loadLedger(ac.signal);
     return () => ac.abort();
-  }, [loadLedger, refreshSeq]);
+  }, [loadLedger, refreshSeq, startDate, endDate, sectorFilter, monthFilter, smartSearch.committed, smartSearch.commitTick]);
 
   const loadItemDetail = useCallback(
     (workId: string, withEvidence = false, signal?: AbortSignal) => {
@@ -327,7 +350,7 @@ export const WorkLedgerView: React.FC<WorkLedgerViewProps> = ({
   useEffect(() => {
     if (!data?.items) return;
     const latestById = new Map(data.items.map((it) => [it.work_id, it]));
-    const isUnfiltered = !search.trim() && sectorFilter === 'all' && monthFilter === 'all';
+    const isUnfiltered = !smartSearch.committed.trim() && sectorFilter === 'all' && monthFilter === 'all';
     setCheckedItemsMap((prev) => {
       const keys = Object.keys(prev);
       if (keys.length === 0) return prev;
@@ -346,7 +369,7 @@ export const WorkLedgerView: React.FC<WorkLedgerViewProps> = ({
       }
       return changed ? next : prev;
     });
-  }, [data?.items, search, sectorFilter, monthFilter]);
+  }, [data?.items, smartSearch.committed, sectorFilter, monthFilter]);
 
   useEffect(() => {
     if (!selectedWorkId) {
@@ -893,18 +916,43 @@ export const WorkLedgerView: React.FC<WorkLedgerViewProps> = ({
 
       {/* Filter & Sort Bar */}
       <div className={`flex flex-wrap items-center gap-2 rounded-xl border p-3 ${cardCls}`}>
-        <div className="relative min-w-[200px] flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={tr(
-              '搜索项目名称、板块、任务标题或路径（支持空格多词）...',
-              'Search project, sector, task, or path...'
+        <div className="flex min-w-[220px] flex-1 items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+            <input
+              type="text"
+              {...smartSearch.inputProps}
+              placeholder={tr(
+                '搜索项目名称、板块、任务标题或路径（回车立即搜索）...',
+                'Search project, sector, task, or path (press Enter)...'
+              )}
+              className={`${inputCls} w-full pl-8 pr-7`}
+            />
+            {smartSearch.draft && (
+              <button
+                type="button"
+                onClick={() => smartSearch.clear()}
+                aria-label={tr('清空搜索词', 'Clear search')}
+                className="absolute right-2 top-1.5 rounded p-0.5 text-slate-400 hover:bg-slate-700/50 hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             )}
-            className={`${inputCls} w-full pl-8`}
-          />
+          </div>
+          <button
+            type="button"
+            onClick={() => smartSearch.commitNow()}
+            className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+              smartSearch.isPending
+                ? 'bg-indigo-600 text-white hover:bg-indigo-500'
+                : isDark
+                ? 'border border-slate-700 bg-slate-800 text-slate-200 hover:border-indigo-500/60 hover:bg-slate-700'
+                : 'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+            title={tr('立即按当前关键词搜索（或按回车）', 'Search now (or press Enter)')}
+          >
+            {tr('搜索', 'Search')}
+          </button>
         </div>
         {data?.months && data.months.length > 0 && (
           <select value={monthFilter} onChange={(e) => setMonthFilter(e.target.value)} className={inputCls}>

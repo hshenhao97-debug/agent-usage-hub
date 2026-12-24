@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -19,6 +19,7 @@ import { agentLabel, fmtActiveDuration, fmtCost, fmtDateTime, fmtTokens, provena
 import { useI18n } from '../i18n';
 import { localizeBackendError, localizeDelegationNote, localizeProjectName } from '../i18n/backendText';
 import { TaskBundleSummary, TaskListItem } from '../types';
+import { useSmartSearch } from '../utils/useSmartSearch';
 import type { BundleModalTarget } from '../components/TaskBundleModal';
 
 const LazyTaskBundleModal = lazy(() =>
@@ -122,8 +123,10 @@ export const TasksView: React.FC<Props> = ({
   const [billingType, setBillingType] = useState(initialBillingType);
   const [model, setModel] = useState(initialModel);
   const [project, setProject] = useState(initialProject);
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const smartSearch = useSmartSearch('', { debounceMs: 650 });
+  const lastSearchFetchAtRef = useRef<number>(0);
+  const lastQueryKeyRef = useRef<string>('');
+  const lastRefreshSeqRef = useRef<number>(refreshSeq);
   const [collapseSubagents, setCollapseSubagents] = useState(true);
   const [sortBy, setSortBy] = useState<SortField>(initialSortBy);
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
@@ -211,16 +214,10 @@ export const TasksView: React.FC<Props> = ({
     if (initialSortBy) setSortBy(initialSortBy);
   }, [initialSortBy]);
 
-  // 300ms debounce on search input to avoid querying per keystroke
-  useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedSearch(search), 300);
-    return () => window.clearTimeout(t);
-  }, [search]);
-
   // Reset pagination cap when filter dimensions change
   useEffect(() => {
     setPageLimit(100);
-  }, [startDate, endDate, agent, subAgent, triggerSource, status, billingType, model, project, debouncedSearch, collapseSubagents, sortBy, sortDir]);
+  }, [startDate, endDate, agent, subAgent, triggerSource, status, billingType, model, project, smartSearch.committed, collapseSubagents, sortBy, sortDir]);
 
   const fetchBundles = useCallback((signal?: AbortSignal) => {
     apiGet<{ bundles: TaskBundleSummary[] }>('api/v1/bundles', undefined, { signal })
@@ -235,6 +232,36 @@ export const TasksView: React.FC<Props> = ({
   }, [fetchBundles, bundlesSeq]);
 
   useEffect(() => {
+    const queryKey = JSON.stringify([
+      startDate,
+      endDate,
+      agent,
+      subAgent,
+      triggerSource,
+      status,
+      billingType,
+      model,
+      project,
+      smartSearch.committed,
+      smartSearch.commitTick,
+      collapseSubagents,
+      sortBy,
+      sortDir,
+      pageLimit,
+      retryTick,
+    ]);
+    const isRefreshOnly = queryKey === lastQueryKeyRef.current && refreshSeq !== lastRefreshSeqRef.current;
+    lastRefreshSeqRef.current = refreshSeq;
+    if (isRefreshOnly && smartSearch.committed.trim()) {
+      if (Date.now() - lastSearchFetchAtRef.current < 30_000) {
+        return;
+      }
+    }
+    lastQueryKeyRef.current = queryKey;
+    if (smartSearch.committed.trim()) {
+      lastSearchFetchAtRef.current = Date.now();
+    }
+
     const ac = new AbortController();
     setLoading(true);
     apiGet<{ tasks: TaskListItem[]; total_count: number; has_more?: boolean; facets: { sub_agents: string[]; projects: string[] } }>(
@@ -249,7 +276,7 @@ export const TasksView: React.FC<Props> = ({
         billing_type: billingType,
         model,
         project,
-        search: debouncedSearch.trim() || undefined,
+        search: smartSearch.committed.trim() || undefined,
         collapse_subagents: collapseSubagents,
         sort_by: sortBy,
         sort_dir: sortDir,
@@ -273,7 +300,7 @@ export const TasksView: React.FC<Props> = ({
     return () => {
       ac.abort();
     };
-  }, [startDate, endDate, agent, subAgent, triggerSource, status, billingType, model, project, debouncedSearch, collapseSubagents, sortBy, sortDir, pageLimit, refreshSeq, retryTick]);
+  }, [startDate, endDate, agent, subAgent, triggerSource, status, billingType, model, project, smartSearch.committed, smartSearch.commitTick, collapseSubagents, sortBy, sortDir, pageLimit, refreshSeq, retryTick]);
 
   const hasActiveFilters =
     agent !== 'all' ||
@@ -283,7 +310,8 @@ export const TasksView: React.FC<Props> = ({
     billingType !== 'all' ||
     model !== 'all' ||
     project !== 'all' ||
-    search.trim() !== '';
+    smartSearch.draft.trim() !== '' ||
+    smartSearch.committed.trim() !== '';
 
   const clearAllFilters = () => {
     setAgent('all');
@@ -293,8 +321,7 @@ export const TasksView: React.FC<Props> = ({
     setBillingType('all');
     setModel('all');
     setProject('all');
-    setSearch('');
-    setDebouncedSearch('');
+    smartSearch.clear();
     setSortBy('last_active');
     setSortDir('desc');
     onResetFilters?.();
@@ -363,9 +390,10 @@ export const TasksView: React.FC<Props> = ({
   const openAdhocBundle = (startSaving = false) => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
+    const kw = smartSearch.draft.trim() || smartSearch.committed.trim();
     const defaultName =
-      search.trim() && selectedQuickStats.hiddenCount === 0
-        ? tr('专题：{kw}', 'Topic: {kw}', { kw: search.trim() })
+      kw && selectedQuickStats.hiddenCount === 0
+        ? tr('专题：{kw}', 'Topic: {kw}', { kw })
         : tr('已选 {n} 条任务合算', 'Bundle ({n} selected)', { n: ids.length });
     setBundleModal({
       name: defaultName,
@@ -376,7 +404,7 @@ export const TasksView: React.FC<Props> = ({
   };
 
   const openKeywordBundle = (startSaving = false) => {
-    const kw = search.trim();
+    const kw = smartSearch.draft.trim() || smartSearch.committed.trim();
     if (!kw) return;
     const pickedIds = Array.from(selectedIds);
     setBundleModal({
@@ -420,14 +448,15 @@ export const TasksView: React.FC<Props> = ({
           </div>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              const kw = smartSearch.draft.trim() || smartSearch.committed.trim();
               setBundleModal({
-                name: search.trim() ? tr('专题：{kw}', 'Topic: {kw}', { kw: search.trim() }) : '',
+                name: kw ? tr('专题：{kw}', 'Topic: {kw}', { kw }) : '',
                 taskIds: Array.from(selectedIds),
-                keywordQuery: search.trim(),
+                keywordQuery: kw,
                 startSaving: true,
-              })
-            }
+              });
+            }}
             className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -501,35 +530,47 @@ export const TasksView: React.FC<Props> = ({
 
       {/* Filter Bar */}
       <div className={`flex flex-wrap items-center gap-2 rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
-        <div className="relative min-w-[210px] flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
-          <input
-            type="text"
-            placeholder={tr(
-              '搜索任务标题、项目、路径或模型（支持空格多词，切换搜索保留已选）...',
-              'Search title, project, path, or model (space-separated; keeps selection)...'
+        <div className="flex min-w-[220px] flex-1 items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+            <input
+              type="text"
+              placeholder={tr(
+                '搜索任务标题、项目、路径或模型（支持多词，回车立即搜索）...',
+                'Search title, project, path, or model (press Enter to search)...'
+              )}
+              {...smartSearch.inputProps}
+              className={`${inputCls} w-full pl-8 pr-7`}
+            />
+            {smartSearch.draft && (
+              <button
+                type="button"
+                onClick={() => smartSearch.clear()}
+                aria-label={tr('清空搜索词', 'Clear search')}
+                title={tr('清空搜索词（保留已勾选任务）', 'Clear search (keeps selected tasks)')}
+                className="absolute right-2 top-1.5 rounded p-0.5 text-slate-400 hover:bg-slate-700/50 hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             )}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className={`${inputCls} w-full pl-8 pr-7`}
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearch('');
-                setDebouncedSearch('');
-              }}
-              aria-label={tr('清空搜索词', 'Clear search')}
-              title={tr('清空搜索词（保留已勾选任务）', 'Clear search (keeps selected tasks)')}
-              className="absolute right-2 top-1.5 rounded p-0.5 text-slate-400 hover:bg-slate-700/50 hover:text-slate-200"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
+          </div>
+          <button
+            type="button"
+            onClick={() => smartSearch.commitNow()}
+            className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+              smartSearch.isPending
+                ? 'bg-indigo-600 text-white hover:bg-indigo-500'
+                : isDark
+                ? 'border border-slate-700 bg-slate-800 text-slate-200 hover:border-indigo-500/60 hover:bg-slate-700'
+                : 'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+            title={tr('立即按当前关键词搜索（或按回车）', 'Search now (or press Enter)')}
+          >
+            {tr('搜索', 'Search')}
+          </button>
         </div>
 
-        {search.trim() && (
+        {(smartSearch.draft.trim() || smartSearch.committed.trim()) && (
           <button
             type="button"
             onClick={() => openKeywordBundle(false)}
@@ -543,10 +584,10 @@ export const TasksView: React.FC<Props> = ({
             {selectedIds.size > 0
               ? tr('合并已选({n}) +「{kw}」', 'Bundle ({n}) + "{kw}"', {
                   n: selectedIds.size,
-                  kw: search.trim().slice(0, 10),
+                  kw: (smartSearch.draft.trim() || smartSearch.committed.trim()).slice(0, 10),
                 })
               : tr('打包核算「{kw}」全量', 'Bundle "{kw}" (all)', {
-                  kw: search.trim().slice(0, 14),
+                  kw: (smartSearch.draft.trim() || smartSearch.committed.trim()).slice(0, 14),
                 })}
           </button>
         )}

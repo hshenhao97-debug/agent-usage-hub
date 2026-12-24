@@ -10,7 +10,13 @@ from backend.adapters.quotas import QuotaPoller
 from backend.aggregator import UsageAggregator
 from backend.config import format_utc, load_config
 from backend.db import UsageDatabase
-from backend.fuzzy_search import match_query
+from backend.fuzzy_search import (
+    compile_query,
+    match_compiled_doc,
+    match_compiled_with_evidence,
+    match_query,
+    prepare_doc,
+)
 from backend.models import IngestBatchRequest, QuotaSnapshotIn, TaskUpsert, UsageEventIn
 from backend.pricing import PricingEngine
 from backend.work_ledger.service import WorkLedgerService
@@ -31,6 +37,44 @@ def test_fuzzy_search_cjk_subsequence_or_and_acronym_and_typo():
     assert match_query("dashbord", eng_fields) > 0.0  # 1-edit deletion
     assert match_query("usgae", eng_fields) > 0.0  # 1 adjacent transposition
     assert match_query("auh unrelated", eng_fields) == 0.0
+
+
+def test_compiled_fuzzy_search_parity_and_evidence():
+    named_fields = [
+        ("title", "光伏运维平台 | 先进复合材料 (ACM) 深度研究"),
+        ("project_name", "能源运营管理系统"),
+        ("workspace_path", "work/energy-operations-hub"),
+        ("task_id", "codex:t-energy-01"),
+        ("model", "gpt-6.3-astra"),
+    ]
+    doc_fields = [v for _, v in named_fields]
+    doc = prepare_doc(named_fields)
+    queries = [
+        "光运",
+        "光运，能源运营，operations",
+        "复材研究",
+        "acm",
+        "eoh",
+        "operatons",
+        "codex:t-energy-01",
+        "gpt-6.3",
+        "光运 | 完全不存在的词",
+        "完全无关词xyz",
+        "光运 不存在的词",
+    ]
+    for q in queries:
+        legacy = match_query(q, doc_fields)
+        cq = compile_query(q)
+        fast = match_compiled_doc(cq, doc)
+        ev_list = match_compiled_with_evidence(cq, doc)
+        assert (fast > 0.0) == (legacy > 0.0), f"mismatch on query={q!r}: legacy={legacy}, fast={fast}"
+        assert bool(ev_list) == (legacy > 0.0), f"evidence mismatch on query={q!r}: ev={ev_list}"
+        if legacy > 0.0:
+            assert all("term" in item and "field" in item and item["score"] > 0.0 for item in ev_list)
+        else:
+            assert ev_list == []
+    # Platform-prefixed task ID must require literal match (1-edit typo rejected)
+    assert match_compiled_with_evidence(compile_query("codex:t-energy-02"), doc) == []
 
 
 def test_list_tasks_fuzzy_search(tmp_path: Path):
@@ -166,6 +210,39 @@ def test_work_ledger_penetrating_fuzzy_search(tmp_path: Path):
             r4 = svc.get_ledger(search="不存在的项目关键字xyz")
             assert r4["items"] == []
             assert r4["totals"]["conservation_ok"] is True
+
+            # 5. Subsequent refresh with newly ingested task invalidates cached search index
+            db.ingest_batch(
+                IngestBatchRequest(
+                    tasks=[
+                        TaskUpsert(
+                            task_id="codex:t-cer-2",
+                            agent_id="codex",
+                            title="补充热导率测试与陶瓷烧结工艺对比",
+                            status="completed",
+                            active_model="gpt-6.3-astra",
+                            started_at=now_s,
+                            last_active_at=now_s,
+                        )
+                    ],
+                    events=[
+                        UsageEventIn(
+                            event_id="ev-cer-2",
+                            agent_id="codex",
+                            task_id="codex:t-cer-2",
+                            provider="openai-codex",
+                            model_raw="gpt-6.3-astra",
+                            input_uncached=300,
+                            output_total=100,
+                            total_tokens=400,
+                            occurred_at=now_s,
+                        )
+                    ],
+                )
+            )
+            svc.refresh(full=True)
+            r5 = svc.get_ledger(search="烧结工艺")
+            assert [i["work_id"] for i in r5["items"]] == ["proj-alpha"]
         finally:
             svc.close()
     finally:

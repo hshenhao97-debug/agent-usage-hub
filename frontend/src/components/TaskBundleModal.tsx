@@ -10,11 +10,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { apiDelete, apiPost, apiPut } from '../api';
+import { apiDelete, apiPost, apiPut, isAbortError } from '../api';
 import { agentColor, agentLabel, fmtCost, fmtDateTime, fmtDuration, fmtTokens } from '../format';
 import { useI18n } from '../i18n';
 import { localizeAccountName, localizeBackendError, localizeProjectName } from '../i18n/backendText';
 import { TaskBundleAnalyzeResponse, TaskTimeWindow } from '../types';
+import { useSmartSearch } from '../utils/useSmartSearch';
 
 export interface BundleModalTarget {
   bundleId?: string;
@@ -72,7 +73,9 @@ export const TaskBundleModal: React.FC<Props> = ({
   const [taskIds, setTaskIds] = useState<string[]>([]);
   const [excludeTaskIds, setExcludeTaskIds] = useState<string[]>([]);
   const [taskTimeWindows, setTaskTimeWindows] = useState<Record<string, TaskTimeWindow>>({});
-  const [keywordQuery, setKeywordQuery] = useState<string>('');
+  const kwSearch = useSmartSearch('', { debounceMs: 700 });
+  const resetKwSearch = kwSearch.resetTo;
+  const [visibleTaskLimit, setVisibleTaskLimit] = useState<number>(100);
   const [bundleId, setBundleId] = useState<string | undefined>(undefined);
   const [nameInput, setNameInput] = useState<string>('');
   const [descInput, setDescInput] = useState<string>('');
@@ -105,7 +108,8 @@ export const TaskBundleModal: React.FC<Props> = ({
     setTaskIds(target.taskIds || []);
     setExcludeTaskIds(target.excludeTaskIds || []);
     setTaskTimeWindows(target.taskTimeWindows || {});
-    setKeywordQuery(target.keywordQuery || '');
+    resetKwSearch(target.keywordQuery || '');
+    setVisibleTaskLimit(100);
     setNameInput(
       target.name ||
         (target.keywordQuery
@@ -120,36 +124,46 @@ export const TaskBundleModal: React.FC<Props> = ({
     setSaveMsg(null);
     setCopied(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target]);
+  }, [target, resetKwSearch]);
 
   useEffect(() => {
     if (!target) return;
-    if (taskIds.length === 0 && !keywordQuery.trim()) {
+    if (taskIds.length === 0 && !kwSearch.committed.trim()) {
       setData(null);
       return;
     }
-    let cancelled = false;
+    const ac = new AbortController();
     setLoading(true);
-    apiPost<TaskBundleAnalyzeResponse>('api/v1/bundles/analyze', {
-      bundle_id: bundleId,
-      name: nameInput,
-      task_ids: taskIds,
-      exclude_task_ids: excludeTaskIds,
-      task_time_windows: taskTimeWindows,
-      keyword_query: keywordQuery.trim(),
-      start_date: scopeMode === 'all' ? 'all' : pageStartDate,
-      end_date: scopeMode === 'all' ? 'all' : pageEndDate,
-      include_children: includeChildren,
-      include_historical_backfill: includeBackfill,
-    })
+    apiPost<TaskBundleAnalyzeResponse>(
+      'api/v1/bundles/analyze',
+      {
+        bundle_id: bundleId,
+        name: nameInput,
+        task_ids: taskIds,
+        exclude_task_ids: excludeTaskIds,
+        task_time_windows: taskTimeWindows,
+        keyword_query: kwSearch.committed.trim(),
+        start_date: scopeMode === 'all' ? 'all' : pageStartDate,
+        end_date: scopeMode === 'all' ? 'all' : pageEndDate,
+        include_children: includeChildren,
+        include_historical_backfill: includeBackfill,
+      },
+      { signal: ac.signal }
+    )
       .then((res) => {
-        if (!cancelled) setData(res);
+        setData(res);
+        setVisibleTaskLimit(100);
+      })
+      .catch((ex) => {
+        if (!isAbortError(ex)) {
+          console.warn('[bundle-analyze]', ex);
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!ac.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      ac.abort();
     };
   }, [
     target,
@@ -157,7 +171,8 @@ export const TaskBundleModal: React.FC<Props> = ({
     taskIds,
     excludeTaskIds,
     taskTimeWindows,
-    keywordQuery,
+    kwSearch.committed,
+    kwSearch.commitTick,
     scopeMode,
     pageStartDate,
     pageEndDate,
@@ -192,9 +207,13 @@ export const TaskBundleModal: React.FC<Props> = ({
 
   const handleSaveBundle = async () => {
     if (!nameInput.trim()) return;
-    if (taskIds.length === 0 && !keywordQuery.trim()) {
+    const effectiveKeyword = kwSearch.draft.trim();
+    if (taskIds.length === 0 && !effectiveKeyword) {
       setSaveMsg({ kind: 'min_one' });
       return;
+    }
+    if (kwSearch.isPending) {
+      kwSearch.commitNow(effectiveKeyword);
     }
     setSaving(true);
     setSaveMsg(null);
@@ -206,7 +225,7 @@ export const TaskBundleModal: React.FC<Props> = ({
           task_ids: taskIds,
           exclude_task_ids: excludeTaskIds,
           task_time_windows: taskTimeWindows,
-          keyword_query: keywordQuery.trim(),
+          keyword_query: effectiveKeyword,
         });
         setSaveMsg({ kind: 'updated' });
       } else {
@@ -216,7 +235,7 @@ export const TaskBundleModal: React.FC<Props> = ({
           task_ids: taskIds,
           exclude_task_ids: excludeTaskIds,
           task_time_windows: taskTimeWindows,
-          keyword_query: keywordQuery.trim(),
+          keyword_query: effectiveKeyword,
         });
         setBundleId(res.bundle.bundle_id);
         setSaveMsg({ kind: 'saved' });
@@ -298,8 +317,8 @@ export const TaskBundleModal: React.FC<Props> = ({
 
   const handleCopySummary = () => {
     if (!data || !t) return;
-    const kwSuffix = keywordQuery.trim()
-      ? tr(' | 关键词：{kw}', ' | Keywords: {kw}', { kw: keywordQuery.trim() })
+    const kwSuffix = kwSearch.committed.trim()
+      ? tr(' | 关键词：{kw}', ' | Keywords: {kw}', { kw: kwSearch.committed.trim() })
       : '';
     const childSuffix =
       t.expanded_child_tasks > 0
@@ -461,7 +480,7 @@ export const TaskBundleModal: React.FC<Props> = ({
         {/* Save / Edit Bundle Rule Panel */}
         {editingMeta && (
           <div className={`border-b px-5 py-3 text-xs ${isDark ? 'border-slate-800 bg-slate-950/70' : 'border-slate-200 bg-indigo-50/40'}`}>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-[10px] text-slate-400">{tr('专题包名称', 'Bundle Name')}</label>
                 <input
@@ -475,17 +494,32 @@ export const TaskBundleModal: React.FC<Props> = ({
               <div>
                 <label className="mb-1 block text-[10px] text-slate-400">
                   {tr(
-                    '动态关键词规则（支持标题 / 项目 / 工作区路径，多词用 | 分隔）',
-                    'Keyword Rules (title / project / path, separate with |)'
+                    '动态关键词规则（标题/项目/路径，| 分隔，回车核算）',
+                    'Keyword Rules (title/project/path, | sep, Enter)'
                   )}
                 </label>
-                <input
-                  type="text"
-                  value={keywordQuery}
-                  onChange={(e) => setKeywordQuery(e.target.value)}
-                  placeholder={tr('例如：usage-hub|refactor|docs', 'e.g., usage-hub|refactor|docs')}
-                  className={`${inputCls} w-full`}
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    {...kwSearch.inputProps}
+                    placeholder={tr('例如：usage-hub|refactor|docs', 'e.g., usage-hub|refactor|docs')}
+                    className={`${inputCls} min-w-0 flex-1`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => kwSearch.commitNow()}
+                    className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                      kwSearch.isPending
+                        ? 'bg-indigo-600 text-white hover:bg-indigo-500'
+                        : isDark
+                        ? 'border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        : 'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                    title={tr('立即按当前关键词重新核算', 'Apply keywords and recalculate now')}
+                  >
+                    {tr('应用', 'Apply')}
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="mb-1 block text-[10px] text-slate-400">{tr('备注说明（选填）', 'Notes (optional)')}</label>
@@ -501,8 +535,8 @@ export const TaskBundleModal: React.FC<Props> = ({
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-slate-400">
                 {tr('当前包含：手工勾选 {n} 条任务', 'Included: {n} selected', { n: taskIds.length })}
-                {keywordQuery.trim()
-                  ? tr(' + 关键词「{kw}」', ' + keyword "{kw}"', { kw: keywordQuery.trim() })
+                {kwSearch.draft.trim()
+                  ? tr(' + 关键词「{kw}」', ' + keyword "{kw}"', { kw: kwSearch.draft.trim() })
                   : ''}
                 {excludeTaskIds.length > 0
                   ? tr(' · 已排除 {n} 条', ' · {n} excluded', { n: excludeTaskIds.length })
@@ -927,7 +961,7 @@ export const TaskBundleModal: React.FC<Props> = ({
                         </tr>
                       </thead>
                       <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
-                        {data.tasks.map((tk) => (
+                        {data.tasks.slice(0, visibleTaskLimit).map((tk) => (
                           <tr
                             key={tk.task_id}
                             onClick={() => {
@@ -1044,6 +1078,39 @@ export const TaskBundleModal: React.FC<Props> = ({
                       </tbody>
                     </table>
                   </div>
+                  {data.tasks.length > visibleTaskLimit && (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-[11px] ${
+                        isDark ? 'border-slate-800 bg-slate-950/60 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'
+                      }`}
+                    >
+                      <span className="tabular-nums">
+                        {tr(
+                          '已显示前 {shown} / 共 {total} 条任务（上方汇总与图表已按全量精确核算）',
+                          'Showing {shown} of {total} tasks (KPIs & charts above include all tasks)',
+                          { shown: Math.min(visibleTaskLimit, data.tasks.length), total: data.tasks.length }
+                        )}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setVisibleTaskLimit((n) => n + 100)}
+                          className={`whitespace-nowrap rounded-lg px-2.5 py-1 font-medium transition ${
+                            isDark ? 'bg-slate-800 text-slate-200 hover:bg-slate-700' : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                          }`}
+                        >
+                          {tr('加载更多 (+100)', 'Show More (+100)')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVisibleTaskLimit(data.tasks.length)}
+                          className="whitespace-nowrap rounded-lg bg-indigo-500/15 px-2.5 py-1 font-medium text-indigo-300 hover:bg-indigo-500/25"
+                        >
+                          {tr('展开全部 ({n})', 'Show All ({n})', { n: data.tasks.length })}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 

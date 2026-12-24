@@ -4,6 +4,18 @@ All notable public changes to **Agent Usage Hub** are documented in this file.
 
 Runtime SQLite databases and user configuration overrides live outside the repository in `~/.agent-usage-hub/` (or `AGENT_USAGE_HUB_DATA_DIR`).
 
+## [v2.2.1] - 2026-12-24
+
+### Performance & UX Fixes
+
+- **High-volume smart search acceleration (`backend/fuzzy_search.py`, `backend/aggregator.py`, `backend/work_ledger/service.py`)**:
+  - Added pre-compiled query and document preparation (`compile_query()`, `prepare_doc()`, `match_compiled_doc()`, `match_compiled_with_evidence()`) with C-level substring fast paths, CJK/ASCII field skipping, and length-bucketed 1-edit matching.
+  - Added a bounded thread-safe task document cache (`_TASK_DOC_CACHE`, up to 16,000 entries) and scoped promo-credit / activity SQL queries to matched `task_id`s when search matches `<= 500` tasks instead of scanning the full event ledger on every query.
+  - Added an immutable per-`run_id` WorkLedger search index cache (`_search_index`, cleared on `close()`) that deduplicates segment strings once per published run, accelerating repeated searches by an order of magnitude.
+- **IME-safe search hook, request cancellation, SSE throttling & bundle pagination (`frontend/src/utils/useSmartSearch.ts`, `api.ts`, `TasksView.tsx`, `TaskBundleModal.tsx`, `WorkLedgerView.tsx`, `ProjectsView.tsx`)**:
+  - Introduced `useSmartSearch` across Tasks, Work Ledger, Task Bundle keyword rules, and Projects: blocks requests mid-IME composition (`compositionstart`/`compositionend`/`isComposing`), skips single-ASCII and pinyin-apostrophe fragments during auto-debounce (`650ms` default / `220ms` clear), and supports instant execution via `Enter` or an explicit Search / Apply button.
+  - Added `AbortSignal` support to `apiPost` so superseded bundle analyses cancel cleanly in flight, throttled SSE `refreshSeq` refetches to `>= 30s` while an active search filter is applied, and paginated `TaskBundleModal` task rows (first 100 rows by default with `+100` / `Show All`, keeping top KPIs and charts exact over 100% of matched tasks).
+
 ## [v2.2.0] - 2026-12-24
 
 ### Highlights

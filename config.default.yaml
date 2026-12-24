@@ -136,8 +136,9 @@ accounts:
     plan_type: "payg"
     billing_mode: "balance"
     currency: "CNY"
-    linked_agents: ["hanako"]
+    linked_agents: ["hanako", "deepseek-dsh"]
     routing:
+      agents: ["deepseek-dsh"]
       providers: ["deepseek"]
     quota_source: "deepseek_balance"
 
@@ -149,8 +150,9 @@ accounts:
     billing_mode: "budget_estimate"
     currency: "USD"
     monthly_budget: 100.0
-    linked_agents: ["hanako"]
+    linked_agents: ["hanako", "gemini-cli"]
     routing:
+      agents: ["gemini-cli"]
       providers: ["gemini", "google"]
     quota_source: "budget_estimate"
 

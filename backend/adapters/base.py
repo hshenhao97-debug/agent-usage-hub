@@ -28,20 +28,42 @@ _NOISE_PATTERNS = [
 ]
 
 
-def clean_title(text: str | None, max_len: int = 72) -> str:
+def _unwrap_json_task_text(text: str) -> str:
+    """Safely unwrap single-object JSON task wrappers like {\"task\": \"...\"} used by bridge sessions."""
+    s = text.strip()
+    if not (s.startswith("{") and ('"task"' in s[:64] or '"prompt"' in s[:64] or '"message"' in s[:64])):
+        return text
+    try:
+        obj = json.loads(s)
+        if isinstance(obj, dict):
+            for key in ("task", "prompt", "message", "title"):
+                val = obj.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val
+    except Exception:
+        # Handle truncated or malformed JSON wrappers gracefully: extract the value after `"task": "`
+        m = re.match(r'^\s*\{\s*"(?:task|prompt|message|title)"\s*:\s*"(.*)', s, re.S)
+        if m:
+            raw = m.group(1)
+            raw = re.sub(r'"\s*\}\s*$', "", raw)
+            return raw.replace('\\"', '"').replace("\\n", "\n")
+    return text
+
+
+def clean_title(text: str | None, max_len: int = 220) -> str:
     if not text:
         return ""
-    s = str(text)
+    s = _unwrap_json_task_text(str(text))
     for pat in _NOISE_PATTERNS:
         s = pat.sub("", s)
-    # Collapse whitespace and take first meaningful line
+    # Collapse whitespace and join first meaningful lines so full work-order titles stay searchable
     lines = [ln.strip() for ln in s.splitlines() if ln.strip() and not ln.strip().startswith("<")]
     if not lines:
         return ""
-    first = re.sub(r"\s+", " ", lines[0]).strip()
-    if len(first) > max_len:
-        return first[: max_len - 1] + "…"
-    return first
+    joined = re.sub(r"\s+", " ", " ".join(lines[:3])).strip()
+    if len(joined) > max_len:
+        return joined[: max_len - 1] + "…"
+    return joined
 
 
 @contextmanager

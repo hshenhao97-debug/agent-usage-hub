@@ -450,7 +450,12 @@ export const QuotaCard: React.FC<Props> = ({ account, isDark, onCalibrate, reord
                   {(w.source_kind === 'budget_estimate' || w.window_name === 'monthly_quota') &&
                     w.probe_warning?.evidence_reason && (
                       <div className="break-words text-[10px] leading-snug text-amber-400/90">
-                        {localizeQuotaNote(w.probe_warning.evidence_reason, lang)}
+                        <span>{localizeQuotaNote(w.probe_warning.evidence_reason, lang)}</span>
+                        {w.probe_warning.evidence_reason.includes('bl login') && (
+                          <code className="ml-1.5 rounded bg-amber-500/15 px-1 py-0.5 font-mono text-[10px] text-amber-300">
+                            bl login
+                          </code>
+                        )}
                       </div>
                     )}
                 </div>

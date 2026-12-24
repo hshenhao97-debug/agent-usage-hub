@@ -128,6 +128,9 @@ export function agentLabel(id: string): string {
     'kimi-code': 'Kimi Code',
     hanako: 'Hanako',
     claude: 'Claude Code',
+    'deepseek-dsh': 'DeepSeek (dsh)',
+    'gemini-cli': 'Gemini CLI',
+    opencode: 'OpenCode',
   };
   return m[id] || id;
 }
@@ -138,6 +141,9 @@ export function agentColor(id: string): string {
   if (id.startsWith('kimi')) return '#06b6d4';
   if (id === 'hanako') return '#f59e0b';
   if (id === 'claude') return '#d97757';
+  if (id === 'deepseek-dsh') return '#3b82f6';
+  if (id === 'gemini-cli') return '#8b5cf6';
+  if (id === 'opencode') return '#ec4899';
   return '#a855f7';
 }
 
@@ -171,6 +177,7 @@ export function sourceKindLabel(kind: string): string {
         cli_calibrated: 'Calibrated',
         local_estimate: 'Local Usage',
         budget_estimate: 'Budget Est.',
+        quota_delta_est: 'Quota Delta Est.',
       }
     : {
         exact_api: '实时同步',
@@ -179,6 +186,7 @@ export function sourceKindLabel(kind: string): string {
         cli_calibrated: '手动校准',
         local_estimate: '实耗统计',
         budget_estimate: '按预算估算',
+        quota_delta_est: '额度差分估算',
       };
   return m[kind] || kind;
 }

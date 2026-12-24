@@ -405,10 +405,12 @@ def test_retired_ancient_short_window_does_not_poison_fresh_weekly_window(tmp_pa
 
 
 def test_task_bundle_prorates_subscription_cash_consistent_with_overview(tmp_path: Path):
+    from backend.config import get_zone
+
     cfg = load_config(tmp_path)
-    today_d = datetime.now(timezone.utc).date()
+    today_d = datetime.now(get_zone("Asia/Shanghai")).date()
     month_start = today_d.replace(day=1).isoformat()
-    today_iso = today_d.strftime("%Y-%m-%dT08:00:00Z")
+    today_iso = datetime(today_d.year, today_d.month, today_d.day, 12, 0, tzinfo=get_zone("Asia/Shanghai")).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     cfg["accounts"] = [
         {
             "account_id": "codex-pro",

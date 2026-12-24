@@ -245,7 +245,7 @@ class CodexAdapter(BaseAdapter):
         threads_meta: dict[str, dict[str, Any]] | None = None,
         parent_map: dict[str, str] | None = None,
     ) -> int:
-        """Reconcile existing Codex tasks' project_name against native Codex projects without modifying workspace_path."""
+        """Reconcile existing Codex tasks' project_name and renamed title against state_5.sqlite without modifying workspace_path."""
         if threads_meta is None or parent_map is None:
             threads_meta, parent_map, _read_ok = self._load_threads_meta()
         if not threads_meta:
@@ -253,22 +253,36 @@ class CodexAdapter(BaseAdapter):
         updated = 0
         with db.write_conn() as conn:
             rows = conn.execute(
-                "SELECT task_id, workspace_path, project_name FROM tasks WHERE agent_id = 'codex'"
+                "SELECT task_id, title, workspace_path, project_name FROM tasks WHERE agent_id = 'codex'"
             ).fetchall()
-            updates: list[tuple[str, str]] = []
+            updates: list[tuple[str, str, str]] = []
             for r in rows:
                 full_tid = str(r["task_id"])
                 tid = full_tid.split(":", 1)[1] if ":" in full_tid else full_tid
-                cwd = r["workspace_path"] or (threads_meta.get(tid) or {}).get("cwd")
-                target = self.resolve_codex_project_name(tid, cwd, threads_meta, parent_map)
-                if target != r["project_name"] and target != "未归类工作区":
-                    updates.append((target, full_tid))
+                tm = threads_meta.get(tid)
+                if not tm:
+                    continue
+                cwd = r["workspace_path"] or tm.get("cwd")
+                target_proj = self.resolve_codex_project_name(tid, cwd, threads_meta, parent_map)
+                cur_proj = str(r["project_name"] or "")
+                eff_proj = target_proj if target_proj != "未归类工作区" else (cur_proj or "未归类工作区")
+
+                cur_title = str(r["title"] or "").strip()
+                meta_name = clean_title(tm.get("name")) if tm.get("name") else ""
+                meta_title = clean_title(tm.get("title")) if tm.get("title") else ""
+                # Prefer explicit renamed `name`, else `title`, never regress to empty
+                eff_title = meta_name or meta_title or cur_title
+
+                if eff_proj != cur_proj or eff_title != cur_title:
+                    updates.append((eff_title, eff_proj, full_tid))
             if updates:
-                conn.executemany("UPDATE tasks SET project_name = ? WHERE task_id = ?", updates)
+                conn.executemany("UPDATE tasks SET title = ?, project_name = ? WHERE task_id = ?", updates)
                 updated = len(updates)
         if updated > 0:
-            db.bump_data_version()
+            db.bump_data_version(touched_dates=set(), task_changed=True)
         return updated
+
+    sync_thread_metadata = sync_project_names
 
     @staticmethod
     def _match_fork_parent(

@@ -326,6 +326,88 @@ export interface HistoricalBackfillSummary {
   } | null;
 }
 
+export interface SkydiveWindowItem {
+  window_id: string;
+  account_id: string;
+  scope_id: string;
+  start_at: string;
+  end_at: string;
+  local_date: string;
+  task_count: number;
+  history_item_count: number;
+  kinds?: Record<string, number>;
+  quota_before_pct: number | null;
+  quota_after_pct: number | null;
+  raw_delta_pct: number | null;
+  concurrent_codex_tokens: number;
+  concurrent_codex_equiv_usd: number;
+  concurrent_codex_est_pct: number;
+  skydive_delta_pct: number | null;
+  est_sub_cash_alloc_usd: number;
+  est_equiv_usd_low: number;
+  est_equiv_usd_high: number;
+  calibration_note: string;
+  updated_at: string;
+}
+
+export interface SkydiveTaskItem {
+  task_id: string;
+  window_id: string;
+  scope_id: string;
+  title: string;
+  request_preview: string;
+  created_at: string;
+  updated_at: string;
+  local_date: string;
+  wire_bytes: number;
+  history_item_count: number;
+}
+
+export interface SkydiveObservationSummary {
+  available?: boolean;
+  database_count?: number;
+  source_kind: string;
+  window_count: number;
+  task_count: number;
+  history_item_count: number;
+  total_skydive_delta_pct: number;
+  total_est_sub_cash_alloc_usd: number;
+  total_est_equiv_usd_low: number;
+  total_est_equiv_usd_high: number;
+  last_synced_at: string | null;
+  windows: SkydiveWindowItem[];
+  tasks: SkydiveTaskItem[];
+}
+
+export interface BundleSkydiveSummary {
+  source_kind: string;
+  matched_task_count: number;
+  window_count: number;
+  window_total_tasks: number;
+  window_skydive_delta_pct: number;
+  attributed_delta_pct: number;
+  est_sub_cash_alloc_usd: number;
+  est_equiv_usd_low: number;
+  est_equiv_usd_high: number;
+  windows: {
+    window_id: string;
+    start_at: string;
+    end_at: string;
+    local_date: string;
+    matched_tasks: number;
+    window_total_tasks: number;
+    matched_ratio: number;
+    history_item_count: number;
+    quota_before_pct: number | null;
+    quota_after_pct: number | null;
+    skydive_delta_pct: number | null;
+    est_sub_cash_alloc_usd: number;
+    est_equiv_usd_low: number;
+    est_equiv_usd_high: number;
+    calibration_note: string;
+  }[];
+}
+
 export interface DiagnosticsResponse {
   range: { start_date: string; end_date: string };
   exchange_rate_cny_per_usd: number;
@@ -1001,6 +1083,8 @@ export interface TaskBundleAnalyzeResponse {
     estimated_cost_usd: number;
   } | null;
   backfill_tasks?: HistoricalBackfillItem[];
+  skydive_summary?: BundleSkydiveSummary | null;
+  skydive_tasks?: SkydiveTaskItem[];
 }
 
 export interface WorkLedgerSector {

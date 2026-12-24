@@ -30,6 +30,45 @@ class HanakoAdapter(BaseAdapter):
         self._role_dir_mtime: int | None = None
         self._session_meta_cache: dict[str, dict[str, Any]] = {}
         self._last_ledger_sig: tuple[int, ...] | None = None
+        self._checked_title_backfill = False
+
+    def sync_truncated_titles(self, db: UsageDatabase, *, force: bool = False) -> int:
+        """Idempotent one-time refresh of legacy 72-char or JSON-wrapped Hanako task titles from session jsonl."""
+        cursor_key = "hanako:title_refresh_v2"
+        if not force and db.get_cursor(cursor_key) == "done":
+            return 0
+        with db.read_conn() as conn:
+            cand_rows = conn.execute(
+                """
+                SELECT task_id, title
+                FROM tasks
+                WHERE agent_id = 'hanako'
+                  AND (title LIKE '{"task"%' OR title LIKE '{"prompt"%' OR (title LIKE '%…' AND LENGTH(title) <= 80))
+                """
+            ).fetchall()
+        if not cand_rows:
+            db.set_cursor(cursor_key, "done")
+            return 0
+        sid_map = {str(r["task_id"]).split(":", 1)[1]: str(r["task_id"]) for r in cand_rows if ":" in str(r["task_id"])}
+        manifests = self._load_session_manifests(set(sid_map.keys()))
+        # Also index direct session files under self.home when manifest is absent
+        updates: list[tuple[str, str]] = []
+        old_by_tid = {str(r["task_id"]): str(r["title"] or "") for r in cand_rows}
+        for raw_sid, full_tid in sid_map.items():
+            m = manifests.get(raw_sid) or {}
+            spath = str(m.get("current_locator_path") or "").strip()
+            if not spath:
+                continue
+            jinfo = self._inspect_session_jsonl(spath)
+            new_title = str(jinfo.get("title") or "").strip()
+            if new_title and new_title != old_by_tid.get(full_tid, ""):
+                updates.append((new_title, full_tid))
+        if updates:
+            with db.write_conn() as conn:
+                conn.executemany("UPDATE tasks SET title = ? WHERE task_id = ?", updates)
+            db.bump_data_version(touched_dates=set(), task_changed=True)
+        db.set_cursor(cursor_key, "done")
+        return len(updates)
 
     def _ledger_signature(self) -> tuple[int, ...]:
         # Dirty marker only (main + WAL size/mtime); normal WAL appends change the
@@ -311,6 +350,11 @@ class HanakoAdapter(BaseAdapter):
         raw_cur = db.get_cursor(cursor_key)
         last_order = int(raw_cur) if (raw_cur and raw_cur.isdigit()) else 0
         sig = self._ledger_signature()
+        if not self._checked_title_backfill:
+            try:
+                self.sync_truncated_titles(db)
+            finally:
+                self._checked_title_backfill = True
         if last_order > 0 and sig == self._last_ledger_sig:
             return batch
 

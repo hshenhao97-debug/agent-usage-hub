@@ -4,6 +4,30 @@ All notable public changes to **Agent Usage Hub** are documented in this file.
 
 Runtime SQLite databases and user configuration overrides live outside the repository in `~/.agent-usage-hub/` (or `AGENT_USAGE_HUB_DATA_DIR`).
 
+## [v2.3.0] - 2026-12-25
+
+### Highlights
+
+- **Three new horizontal coding-agent adapters (zero extra dependencies, read-only)**:
+  - **DeepSeek Harness (`deepseek-dsh`)** (`backend/adapters/deepseek_dsh.py`): ingests `~/.dsh/sessions/**/*.{jsonl,jsonl.zstd,jsonl.zst}` and optional local SQLite (`sessions.sqlite`/`dsh.db`), decodes `--cwd--` folder paths, and conserves cache-hit vs cache-miss input tokens.
+  - **Gemini CLI (`gemini-cli`)** (`backend/adapters/gemini_cli.py`): ingests `~/.gemini/tmp/*/chats/session-*.{jsonl,json}` (never touching `~/.gemini/antigravity`), resolves `.project_root` workspaces, and conserves `input`/`cached`/`thoughts`/`tool`/`output` totals.
+  - **OpenCode (`opencode`)** (`backend/adapters/opencode.py`): strictly read-only WAL snapshots over `opencode.db` (`OPENCODE_DATA` / `XDG_DATA_HOME` / `~/.local/share/opencode` / Windows `%LOCALAPPDATA%`), supporting both JSON `data` and flat-column schemas with parent/child task hierarchy preservation.
+  - Uninstalled horizontal agents stay hidden on Overview by default (zero visual clutter) and activate automatically once installed or used.
+- **Read-only Codex Skydive black-box observer (`quota_delta_est`)**:
+  - Added `CodexSkydiveObserver` (`backend/adapters/codex_skydive.py`), isolated SQLite tables (`skydive_windows`, `skydive_tasks`), and APIs (`GET /api/v1/backfills/skydive`, `POST /api/v1/backfills/skydive/sync`).
+  - Reads ONLY plaintext task titles and `history_items` timestamps/kinds from `~/.codex/skydive/**/primary.sqlite3` via `read_sqlite_snapshot` — **never** decrypts `ciphertext` and **never** injects synthetic tokens into `usage_events`.
+  - Brackets Skydive activity bursts against official `codex-pro` `7d_weekly` quota snapshots (deducting concurrent regular Codex rollouts) and calibrates an empirical USD-per-1% equivalent range from clean non-Skydive intervals. Surfaced in bilingual isolated dashed cards in Quotas & Cost and Task Bundles (hidden when absent).
+- **Structural capture & reconciliation fixes**:
+  - **Antigravity**: maps native sidebar project folders from `~/.gemini/config/projects/*.json` and reconciles renamed titles & project folders via `sync_conversation_metadata()` even when `transcript.jsonl` is at EOF.
+  - **Codex**: extends `sync_project_names()` to reconcile updated `name`/`title` fields from `state_5.sqlite`.
+  - **Hanako**: unwraps JSON `{"task": ...}` / `{"prompt": ...}` wrappers in `clean_title()`, raises default title length from 72 to 220 chars, and runs idempotent `sync_truncated_titles()` to repair legacy truncated titles.
+  - **Historical backfill child expansion**: `_query_bundle_backfills()` now performs BFS subagent expansion along `historical_backfills.parent_task_id` while enforcing `exclude_task_ids` before expansion.
+- **Official pricing cards & Bailian OAuth diagnosis**:
+  - Added official rate cards and aliases for **`gemini-helium`** (`$1.50 / $0.075 / $1.50` -> `$1.875` from `2027-01-12Z` / `$7.50`, 1M ctx, `-tiered-{xhigh,high,medium,low}` & `-{xhigh,high,medium,low}`) and **`kimi-k3.2-flash`** (`$0.30 / $0.006 / $0.30 / $1.20`, 1M ctx, `k3.2-flash`, `kimi-code/k3.2-flash`, `kimi-coding/k3.2-flash`), updating `pricing.default.yaml` and `PRICING.md` (51 named rate cards).
+  - Enhanced Alibaba Bailian CLI (`bl`) error classification (`oauth_relogin_required`) so broken OAuth refresh state skips redundant retries and surfaces clear bilingual `bl login` guidance directly on the quota card.
+- **CI timezone stability & test coverage**:
+  - Added `tests/test_capture_fixes_and_skydive.py` and `tests/test_horizontal_adapters.py`; fixed midnight UTC-vs-CST date mismatch in `test_task_bundle_prorates_subscription_cash_consistent_with_overview`.
+
 ## [v2.2.1] - 2026-12-24
 
 ### Performance & UX Fixes

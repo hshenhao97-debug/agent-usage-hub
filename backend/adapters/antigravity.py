@@ -120,8 +120,116 @@ class AntigravityAdapter(BaseAdapter):
         self._summaries_sig: tuple[int, int, int, int] | None = None
         self._summaries_cache: dict[str, dict[str, Any]] = {}
         self._fork_cache: dict[str, set[str]] = {}
+        self._projects_sig: tuple[tuple[str, int, int], ...] | None = None
+        self._projects_cache: dict[str, str] = {}
+        self._last_meta_sync_sig: tuple[Any, ...] | None = None
         self._seen_fp_cache: dict[tuple[str, str, str, int, int, int, str], tuple[str, str, str]] | None = None
         self._seen_fp_db_key: tuple[str, int] | None = None
+
+    def _native_projects_dir(self) -> Path:
+        return self.home.parent / "config" / "projects"
+
+    def _native_projects_sig(self) -> tuple[tuple[str, int, int], ...]:
+        pdir = self._native_projects_dir()
+        if not pdir.is_dir():
+            return ()
+        sig: list[tuple[str, int, int]] = []
+        try:
+            for fp in sorted(pdir.glob("*.json")):
+                try:
+                    st = fp.stat()
+                    sig.append((fp.name, int(st.st_size), int(st.st_mtime_ns)))
+                except OSError:
+                    continue
+        except OSError:
+            return ()
+        return tuple(sig)
+
+    def _load_native_projects(self) -> tuple[dict[str, str], tuple[tuple[str, int, int], ...]]:
+        sig = self._native_projects_sig()
+        if sig == self._projects_sig:
+            return self._projects_cache, sig
+        pdir = self._native_projects_dir()
+        mapping: dict[str, str] = {}
+        if pdir.is_dir():
+            for fp in pdir.glob("*.json"):
+                try:
+                    raw = json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
+                except Exception:
+                    continue
+                if not isinstance(raw, dict):
+                    continue
+                pid = str(raw.get("id") or raw.get("projectId") or fp.stem).strip()
+                name = str(raw.get("name") or "").strip()
+                if pid and name:
+                    mapping[pid] = name
+        self._projects_cache = mapping
+        self._projects_sig = sig
+        return mapping, sig
+
+    @staticmethod
+    def resolve_antigravity_project_name(
+        project_id: str | None,
+        workspace_path: str | None,
+        native_projects: dict[str, str],
+    ) -> str:
+        """Priority: Antigravity native sidebar project folder > non-desktop workspace > 桌面工作区."""
+        pid = str(project_id or "").strip()
+        nat_proj = native_projects.get(pid, "").strip() if pid else ""
+        desktop_names = {"desktop", "桌面", "桌面工作区", "未归类工作区", "outside-of-project"}
+        cwd_proj = normalize_project_name(workspace_path)
+        if nat_proj and nat_proj.lower() not in desktop_names:
+            return nat_proj
+        if cwd_proj not in ("桌面工作区", "未归类工作区"):
+            return cwd_proj
+        if nat_proj and nat_proj.lower() in ("desktop", "桌面", "桌面工作区"):
+            return "桌面工作区"
+        return cwd_proj
+
+    def sync_conversation_metadata(
+        self,
+        db: UsageDatabase,
+        summaries: dict[str, dict[str, Any]] | None = None,
+        native_projects: dict[str, str] | None = None,
+    ) -> int:
+        """Reconcile existing Antigravity tasks' title & native project_name even when transcript.jsonl is at EOF."""
+        if summaries is None:
+            summaries, ok = self._load_summaries()
+            if not ok:
+                return 0
+        if native_projects is None:
+            native_projects, _ = self._load_native_projects()
+        if not summaries and not native_projects:
+            return 0
+        updated = 0
+        with db.write_conn() as conn:
+            rows = conn.execute(
+                "SELECT task_id, title, workspace_path, project_name FROM tasks WHERE agent_id = 'antigravity'"
+            ).fetchall()
+            updates: list[tuple[str, str, str]] = []
+            for r in rows:
+                full_tid = str(r["task_id"])
+                conv_id = full_tid.split(":", 1)[1] if ":" in full_tid else full_tid
+                summ = summaries.get(conv_id)
+                if not summ:
+                    continue
+                cur_title = str(r["title"] or "").strip()
+                cur_proj = str(r["project_name"] or "").strip()
+                ann_title = self._read_annotation_title(conv_id)
+                summ_title = clean_title(summ.get("title")) if summ.get("title") else ""
+                new_title = ann_title or summ_title or cur_title
+                ws = r["workspace_path"] or self._extract_workspace(summ.get("workspace_uris"))
+                new_proj = self.resolve_antigravity_project_name(summ.get("project_id"), ws, native_projects)
+                eff_proj = new_proj if new_proj != "未归类工作区" else (cur_proj or "未归类工作区")
+                eff_title = new_title if new_title else cur_title
+                if eff_title != cur_title or eff_proj != cur_proj:
+                    updates.append((eff_title, eff_proj, full_tid))
+            if updates:
+                conn.executemany("UPDATE tasks SET title = ?, project_name = ? WHERE task_id = ?", updates)
+                updated = len(updates)
+        if updated > 0:
+            db.bump_data_version(touched_dates=set(), task_changed=True)
+        return updated
 
     def _summaries_db_sig(self) -> tuple[int, int, int, int]:
         # Dirty marker only: normal WAL appends change the signature but are
@@ -227,6 +335,8 @@ class AntigravityAdapter(BaseAdapter):
             # dict must NEVER overwrite a good cache, and the next poll retries.
         summaries = self._summaries_cache
         fork_ancestors = self._fork_cache
+        native_projects, proj_sig = self._load_native_projects()
+        meta_sync_sig = (self._summaries_sig, proj_sig)
         existing_cursors = db.get_cursors_by_prefix("agy:file:")
         updated_cursors: dict[str, str] = {}
 
@@ -504,7 +614,7 @@ class AntigravityAdapter(BaseAdapter):
                         status="running" if eff_running else "completed",
                         active_model=last_model,
                         workspace_path=ws,
-                        project_name=normalize_project_name(ws),
+                        project_name=self.resolve_antigravity_project_name(summ.get("project_id"), ws, native_projects),
                         compaction_count=compaction_count,
                         started_at=started_at,
                         last_active_at=last_active_at or format_utc(datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)),
@@ -542,4 +652,7 @@ class AntigravityAdapter(BaseAdapter):
 
         if updated_cursors:
             batch.cursors.update(updated_cursors)
+        if meta_sync_sig != self._last_meta_sync_sig:
+            self.sync_conversation_metadata(db, summaries=summaries, native_projects=native_projects)
+            self._last_meta_sync_sig = meta_sync_sig
         return batch

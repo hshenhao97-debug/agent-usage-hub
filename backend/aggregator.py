@@ -4391,6 +4391,7 @@ class UsageAggregator:
 
                 unpriced_models = self.get_unpriced_models_summary(conn, s_date, e_date)
                 backfill_info = self.db.list_historical_backfills(agent_id="codex", limit=50)
+                skydive_info = self.db.list_skydive_observations(limit_windows=20, limit_tasks=50)
                 return {
                     "range": {"start_date": s_date, "end_date": e_date},
                     "exchange_rate_cny_per_usd": self.db.pricing.fx,
@@ -4402,6 +4403,7 @@ class UsageAggregator:
                     "account_cost_breakdown": acct_breakdown,
                     "unpriced_models": unpriced_models,
                     "historical_backfill": backfill_info,
+                    "skydive_observation": skydive_info,
                     "codex_state_backfill_enabled": bool(self.codex_state_backfill_enabled),
                     "pricing_config": self.db.pricing.config,
                     "provider_directory": export_provider_directory_summary(),
@@ -4489,23 +4491,65 @@ class UsageAggregator:
         s_date: str,
         e_date: str,
         use_date_filter: bool,
+        include_children: bool = True,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Match historical_backfills rows for a bundle completely separate from usage_events."""
+        """Match historical_backfills rows for a bundle completely separate from usage_events.
+
+        When include_children=True, expands spawned subagent descendants via parent_task_id
+        (respecting exclude_task_ids before expansion, consistent with _resolve_bundle_task_ids).
+        """
         manual_set = {str(x).strip() for x in (manual_task_ids or []) if str(x).strip()}
         exclude_set = {str(x).strip() for x in (exclude_task_ids or []) if str(x).strip()}
         compiled_kw = compile_query(keyword_query or "")
         where = "WHERE local_date = '' OR local_date BETWEEN ? AND ?" if use_date_filter else ""
-        rows = conn.execute(
-            f"SELECT * FROM historical_backfills {where} ORDER BY effective_tokens DESC, updated_at DESC",
-            (s_date, e_date) if where else (),
-        )
-        items = []
-        for row in rows:
-            if row["task_id"] in exclude_set:
+        all_rows = [
+            dict(r)
+            for r in conn.execute(
+                f"SELECT * FROM historical_backfills {where} ORDER BY effective_tokens DESC, updated_at DESC",
+                (s_date, e_date) if where else (),
+            ).fetchall()
+        ]
+        by_id = {str(r["task_id"]): r for r in all_rows}
+        children_map: dict[str, list[str]] = defaultdict(list)
+        if include_children:
+            for r in all_rows:
+                tid = str(r["task_id"])
+                pid = str(r.get("parent_task_id") or "").strip()
+                if pid and tid != pid and tid not in exclude_set:
+                    children_map[pid].append(tid)
+
+        evidence_map: dict[str, list[Any]] = {}
+        selected: set[str] = set()
+        for row in all_rows:
+            tid = str(row["task_id"])
+            if tid in exclude_set:
                 continue
             hits = _task_match(compiled_kw, row, row["model_canonical"]) if compiled_kw.branches else []
-            if row["task_id"] in manual_set or hits:
-                items.append({**dict(row), "is_fork_adjusted": bool(row["is_fork_adjusted"]), "match_evidence": hits})
+            if hits:
+                evidence_map[tid] = hits
+            if tid in manual_set or hits:
+                selected.add(tid)
+
+        expanded = set(selected)
+        if include_children and selected:
+            frontier = list(selected)
+            while frontier:
+                cur = frontier.pop()
+                for child_tid in children_map.get(cur, ()):
+                    if child_tid not in expanded and child_tid not in exclude_set:
+                        expanded.add(child_tid)
+                        frontier.append(child_tid)
+
+        items = [
+            {
+                **by_id[tid],
+                "is_fork_adjusted": bool(by_id[tid]["is_fork_adjusted"]),
+                "match_evidence": evidence_map.get(tid, []),
+            }
+            for tid in expanded
+            if tid in by_id
+        ]
+        items.sort(key=lambda x: (-int(x.get("effective_tokens") or 0), str(x.get("updated_at") or "")), reverse=False)
         summary = {
             "source_kind": "historical_backfill",
             "thread_count": len(items),
@@ -4516,6 +4560,115 @@ class UsageAggregator:
             "estimated_cost_usd": round(sum(float(x["estimated_cost_usd"] or 0.0) for x in items), 4),
         }
         return summary, items
+
+    def _query_bundle_skydive(
+        self,
+        conn,
+        manual_task_ids: list[str],
+        keyword_query: str | None,
+        exclude_task_ids: list[str],
+        s_date: str,
+        e_date: str,
+        use_date_filter: bool,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """Match read-only Skydive observation tasks/windows separately from exact usage_events."""
+        manual_set = {str(x).strip() for x in (manual_task_ids or []) if str(x).strip()}
+        exclude_set = {str(x).strip() for x in (exclude_task_ids or []) if str(x).strip()}
+        compiled_kw = compile_query(keyword_query or "")
+
+        win_where = "WHERE local_date = '' OR local_date BETWEEN ? AND ?" if use_date_filter else ""
+        win_rows = {
+            str(r["window_id"]): dict(r)
+            for r in conn.execute(
+                f"SELECT * FROM skydive_windows {win_where} ORDER BY start_at DESC",
+                (s_date, e_date) if win_where else (),
+            ).fetchall()
+        }
+        if not win_rows:
+            return None, []
+
+        task_where = "WHERE local_date = '' OR local_date BETWEEN ? AND ?" if use_date_filter else ""
+        all_tasks = [
+            dict(r)
+            for r in conn.execute(
+                f"SELECT * FROM skydive_tasks {task_where} ORDER BY updated_at DESC, wire_bytes DESC",
+                (s_date, e_date) if task_where else (),
+            ).fetchall()
+        ]
+        matched_tasks: list[dict[str, Any]] = []
+        by_window: dict[str, int] = defaultdict(int)
+        for row in all_tasks:
+            tid = str(row["task_id"])
+            if tid in exclude_set:
+                continue
+            probe = {
+                "task_id": tid,
+                "title": row.get("title") or "",
+                "project_name": "",
+                "workspace_path": row.get("request_preview") or "",
+                "sub_agent_name": "skydive",
+            }
+            hits = _task_match(compiled_kw, probe, "skydive") if compiled_kw.branches else []
+            if tid in manual_set or hits:
+                matched_tasks.append({**row, "match_evidence": hits})
+                by_window[str(row["window_id"])] += 1
+
+        if not matched_tasks:
+            return None, []
+
+        matched_windows: list[dict[str, Any]] = []
+        tot_delta_share = 0.0
+        tot_cash_share = 0.0
+        tot_eq_low_share = 0.0
+        tot_eq_high_share = 0.0
+        tot_win_delta = 0.0
+        tot_win_tasks = 0
+        for wid, m_cnt in by_window.items():
+            w = win_rows.get(wid)
+            if not w:
+                continue
+            w_total = max(1, int(w.get("task_count") or m_cnt))
+            ratio = min(1.0, m_cnt / float(w_total))
+            sd_pct = float(w.get("skydive_delta_pct") or 0.0)
+            tot_win_delta += sd_pct
+            tot_win_tasks += w_total
+            tot_delta_share += sd_pct * ratio
+            tot_cash_share += float(w.get("est_sub_cash_alloc_usd") or 0.0) * ratio
+            tot_eq_low_share += float(w.get("est_equiv_usd_low") or 0.0) * ratio
+            tot_eq_high_share += float(w.get("est_equiv_usd_high") or 0.0) * ratio
+            matched_windows.append(
+                {
+                    "window_id": wid,
+                    "start_at": w.get("start_at"),
+                    "end_at": w.get("end_at"),
+                    "local_date": w.get("local_date"),
+                    "matched_tasks": m_cnt,
+                    "window_total_tasks": w_total,
+                    "matched_ratio": round(ratio, 4),
+                    "history_item_count": int(w.get("history_item_count") or 0),
+                    "quota_before_pct": w.get("quota_before_pct"),
+                    "quota_after_pct": w.get("quota_after_pct"),
+                    "skydive_delta_pct": w.get("skydive_delta_pct"),
+                    "est_sub_cash_alloc_usd": round(float(w.get("est_sub_cash_alloc_usd") or 0.0) * ratio, 4),
+                    "est_equiv_usd_low": round(float(w.get("est_equiv_usd_low") or 0.0) * ratio, 2),
+                    "est_equiv_usd_high": round(float(w.get("est_equiv_usd_high") or 0.0) * ratio, 2),
+                    "calibration_note": w.get("calibration_note") or "",
+                }
+            )
+
+        summary = {
+            "source_kind": "quota_delta_est",
+            "matched_task_count": len(matched_tasks),
+            "window_count": len(matched_windows),
+            "window_total_tasks": tot_win_tasks,
+            "window_skydive_delta_pct": round(tot_win_delta, 2),
+            "attributed_delta_pct": round(tot_delta_share, 2),
+            "est_sub_cash_alloc_usd": round(tot_cash_share, 4),
+            "est_equiv_usd_low": round(tot_eq_low_share, 2),
+            "est_equiv_usd_high": round(tot_eq_high_share, 2),
+            "windows": matched_windows,
+        }
+        return summary, matched_tasks[:200]
 
     def _compute_monthly_sub_alloc_rates(
         self,
@@ -4679,8 +4832,20 @@ class UsageAggregator:
 
             backfill_summary: dict[str, Any] | None = None
             backfill_tasks: list[dict[str, Any]] = []
+            skydive_summary: dict[str, Any] | None = None
+            skydive_tasks: list[dict[str, Any]] = []
             if include_historical_backfill:
                 backfill_summary, backfill_tasks = self._query_bundle_backfills(
+                    conn,
+                    task_ids or [],
+                    keyword_query,
+                    eff_exclude_list,
+                    s_date,
+                    e_date,
+                    use_date_filter,
+                    include_children=include_children,
+                )
+                skydive_summary, skydive_tasks = self._query_bundle_skydive(
                     conn,
                     task_ids or [],
                     keyword_query,
@@ -4740,6 +4905,8 @@ class UsageAggregator:
                     "tasks": [],
                     "backfill_summary": backfill_summary,
                     "backfill_tasks": backfill_tasks,
+                    "skydive_summary": skydive_summary,
+                    "skydive_tasks": skydive_tasks,
                 }
 
             ph = ",".join("?" for _ in expanded_ids)
@@ -5148,6 +5315,8 @@ class UsageAggregator:
                 "tasks": tasks_out,
                 "backfill_summary": backfill_summary,
                 "backfill_tasks": backfill_tasks,
+                "skydive_summary": skydive_summary,
+                "skydive_tasks": skydive_tasks,
             }
 
     def list_bundles_with_stats(self, include_stats: bool = True) -> list[dict[str, Any]]:

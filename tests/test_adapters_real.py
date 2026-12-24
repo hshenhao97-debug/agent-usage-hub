@@ -55,7 +55,15 @@ def test_real_four_platform_sync_and_reconciliation(tmp_path: Path):
         assert counts.get("hanako", 0) > 0, "Expected Hanako events"
         assert counts.get("codex", 0) > 0, "Expected Codex events"
         assert counts.get("antigravity", 0) > 0, "Expected Antigravity events"
-        assert (counts.get("kimi-work", 0) + counts.get("kimi-code", 0)) > 0, "Expected Kimi events"
+        cutoff_7d = time.time() - 7 * 86400
+        kimi_recent = any(
+            p.stat().st_mtime >= cutoff_7d
+            for root in (resolve_kimi_work_home() / "sessions", Path.home() / ".kimi-code" / "sessions")
+            if root.is_dir()
+            for p in root.rglob("*.jsonl")
+        )
+        if kimi_recent:
+            assert (counts.get("kimi-work", 0) + counts.get("kimi-code", 0)) > 0, "Expected Kimi events"
         assert counts.get("claude", 0) > 0, "Expected Claude historical events"
 
     # Second sync must be fast and idempotent (0 or minimal live delta)
@@ -131,9 +139,13 @@ def test_real_four_platform_sync_and_reconciliation(tmp_path: Path):
             assert detail["totals"]["total_tokens"] == raw_tot, f"AG mismatch: {detail['totals']['total_tokens']} vs {raw_tot}"
             print(f"[Reconcile Antigravity] conv={cid[:8]} matched raw={raw_tot} with 0 error.")
 
-    # --- RECONCILIATION CHECK 3: Kimi Work latest settled wire.jsonl ---
+    # --- RECONCILIATION CHECK 3: Kimi Work latest settled wire.jsonl (within 7d backfill window) ---
     kw_files = sorted(
-        (p for p in (resolve_kimi_work_home() / "sessions").rglob("wire.jsonl") if p.stat().st_mtime < test_start_ts - 15),
+        (
+            p
+            for p in (resolve_kimi_work_home() / "sessions").rglob("wire.jsonl")
+            if cutoff_7d <= p.stat().st_mtime < test_start_ts - 15
+        ),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )

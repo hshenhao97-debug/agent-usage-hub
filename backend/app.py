@@ -1164,6 +1164,35 @@ def create_app(
         broadcaster.publish("update", {"kind": "codex_backfill_updated", "ts": format_utc(datetime.now(timezone.utc))})
         return {"ok": True, "deleted": deleted}
 
+    @app.get("/api/v1/backfills/skydive", dependencies=[Depends(verify_read_auth)])
+    def get_skydive_observations(
+        limit_windows: int = Query(default=50, ge=1, le=200),
+        limit_tasks: int = Query(default=200, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        from .adapters.codex_skydive import CodexSkydiveObserver
+
+        observer = CodexSkydiveObserver()
+        db_paths = observer.discover_databases()
+        obs = db.list_skydive_observations(limit_windows=limit_windows, limit_tasks=limit_tasks)
+        return {
+            "available": bool(db_paths),
+            "database_count": len(db_paths),
+            **obs,
+        }
+
+    @app.post("/api/v1/backfills/skydive/sync", dependencies=[Depends(verify_read_auth), Depends(verify_write_csrf)])
+    def sync_skydive_observations() -> dict[str, Any]:
+        from .adapters.codex_skydive import CodexSkydiveObserver
+
+        observer = CodexSkydiveObserver()
+        stats = observer.sync(db, force=True)
+        broadcaster.publish("update", {"kind": "skydive_updated", "ts": format_utc(datetime.now(timezone.utc))})
+        return {
+            "ok": True,
+            "stats": stats,
+            "skydive": db.list_skydive_observations(limit_windows=50, limit_tasks=200),
+        }
+
     @app.post("/api/v1/diagnostics/cleanup-ag-duplicates", dependencies=[Depends(verify_read_auth), Depends(verify_write_csrf)])
     def cleanup_ag_duplicates() -> dict[str, Any]:
         stats = db.cleanup_antigravity_fork_duplicates()

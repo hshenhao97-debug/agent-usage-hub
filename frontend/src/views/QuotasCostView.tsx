@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArchiveRestore, Check, Download, Edit3, ExternalLink, Save, Scale, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArchiveRestore, Check, Download, Edit3, ExternalLink, Radar, RefreshCw, Save, Scale, Trash2, X } from 'lucide-react';
 import { apiDelete, apiGet, apiPost, buildApiUrl, isAbortError } from '../api';
-import { fmtCost, fmtNativeMoney, fmtTokens } from '../format';
+import { fmtCost, fmtDateTime, fmtNativeMoney, fmtTokens } from '../format';
 import { useI18n } from '../i18n';
 import {
   localizeAccountName,
@@ -9,11 +9,13 @@ import {
   localizeProjectName,
   localizeQuotaNote,
   localizeRenewalTitle,
+  localizeSkydiveNote,
 } from '../i18n/backendText';
 import {
   CostAnalysis,
   HistoricalBackfillSummary,
   QuotaAccount,
+  SkydiveObservationSummary,
   SubscriptionRoiItem,
   UnpricedModelItem,
 } from '../types';
@@ -62,6 +64,7 @@ interface QuotasCostPayload {
   }[];
   unpriced_models?: UnpricedModelItem[];
   historical_backfill?: HistoricalBackfillSummary;
+  skydive_observation?: SkydiveObservationSummary;
   codex_state_backfill_enabled?: boolean;
   pricing_config: { exchange_rate_cny_per_usd?: number; models?: Record<string, any>; canonical_aliases?: Record<string, string> };
 }
@@ -144,6 +147,36 @@ export const QuotasCostView: React.FC<Props> = ({
   const [backfillMsg, setBackfillMsg] = useState('');
   const [backfillPreview, setBackfillPreview] = useState<HistoricalBackfillSummary | null>(null);
   const [showBackfillRows, setShowBackfillRows] = useState(false);
+  const [skydiveBusy, setSkydiveBusy] = useState(false);
+  const [skydiveMsg, setSkydiveMsg] = useState('');
+  const [showSkydiveTasks, setShowSkydiveTasks] = useState(false);
+
+  const handleSyncSkydive = async () => {
+    setSkydiveBusy(true);
+    setSkydiveMsg('');
+    try {
+      const res = await apiPost<{ ok: boolean; stats?: { written_windows?: number; written_tasks?: number } }>(
+        'api/v1/backfills/skydive/sync',
+        {}
+      );
+      setSkydiveMsg(
+        tr(
+          '已刷新 Skydive 只读观察：{w} 个活跃窗口 / {t} 条任务',
+          'Synced read-only Skydive observation: {w} burst windows / {t} tasks',
+          { w: res.stats?.written_windows || 0, t: res.stats?.written_tasks || 0 }
+        )
+      );
+      setRetryTick((n) => n + 1);
+    } catch (ex: any) {
+      setSkydiveMsg(
+        tr('同步失败：{msg}', 'Sync failed: {msg}', {
+          msg: localizeBackendError(ex?.message || String(ex), lang),
+        })
+      );
+    } finally {
+      setSkydiveBusy(false);
+    }
+  };
 
   const handlePreviewBackfill = async () => {
     setBackfillBusy(true);
@@ -1418,6 +1451,167 @@ export const QuotasCostView: React.FC<Props> = ({
           );
         })()}
       </div>
+
+      {/* Section 4b: Codex Skydive Black-Box Observation (Strictly Isolated) */}
+      {(data.skydive_observation?.window_count || 0) > 0 && data.skydive_observation && (
+        <div className={`rounded-xl border border-dashed p-4 ${isDark ? 'border-amber-500/40 bg-amber-950/15' : 'border-amber-300 bg-amber-50/40'}`}>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <Radar className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold">
+                    {tr('Codex Skydive 活动观察', 'Codex Skydive Black-Box Observation')}
+                  </h3>
+                  <span className="whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                    {tr('额度差分估算 · 独立观察', 'Quota Delta Est. · Isolated')}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                  {tr(
+                    '仅只读解析 Skydive 明文任务标题与活动时间线，结合官方 7 天周额度前后快照差分（已扣同期常规 Codex 日志消耗）独立归因，绝不解密密文、不计入精确 Token 账单。',
+                    'Read-only metadata & timeline observer paired with official 7d_weekly quota deltas (net of concurrent Codex rollouts). Never decrypts ciphertext or writes synthetic tokens to main billing.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={skydiveBusy}
+              onClick={handleSyncSkydive}
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                isDark ? 'border-amber-500/40 bg-slate-950 text-amber-300 hover:bg-slate-900' : 'border-amber-300 bg-white text-amber-700 hover:bg-amber-50'
+              }`}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${skydiveBusy ? 'animate-spin' : ''}`} />
+              {tr('刷新观察', 'Sync Now')}
+            </button>
+          </div>
+
+          {skydiveMsg && <div className="mt-2 text-xs text-emerald-400">{skydiveMsg}</div>}
+
+          <div className={`mt-3 grid grid-cols-2 gap-2.5 rounded-lg border p-3 text-xs tabular-nums sm:grid-cols-4 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-amber-200 bg-white/80'}`}>
+            <div>
+              <div className="text-[10px] text-slate-400">{tr('观测窗口 / 任务', 'Bursts / Tasks')}</div>
+              <div className="mt-0.5 text-sm font-semibold">
+                {tr('{w} 段 · {t} 条', '{w} bursts · {t} tasks', {
+                  w: data.skydive_observation.window_count,
+                  t: data.skydive_observation.task_count,
+                })}
+              </div>
+              <div className="text-[10px] text-slate-500">
+                {tr('{n} 条活动项', '{n} activity items', {
+                  n: data.skydive_observation.history_item_count.toLocaleString(),
+                })}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-slate-400">{tr('净归因 7d 周额度', 'Net 7d Quota Delta')}</div>
+              <div className="mt-0.5 text-sm font-semibold text-amber-400">
+                +{data.skydive_observation.total_skydive_delta_pct.toFixed(1)}pp
+              </div>
+              <div className="text-[10px] text-slate-500">{tr('基于官方快照差分', 'Official snapshot diff')}</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-slate-400">{tr('估算订阅分摊成本', 'Est. Sub Cash Alloc.')}</div>
+              <div className="mt-0.5 text-sm font-semibold text-violet-300">
+                {fmtCost(data.skydive_observation.total_est_sub_cash_alloc_usd, currency, fx)}
+              </div>
+              <div className="text-[10px] text-slate-500">{tr('按周额度占比折算', 'Prorated by weekly share')}</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-slate-400">{tr('经验等效 API 区间', 'Empirical Equiv. Range')}</div>
+              <div className="mt-0.5 text-sm font-semibold text-sky-400">
+                {data.skydive_observation.total_est_equiv_usd_high > 0
+                  ? `${fmtCost(data.skydive_observation.total_est_equiv_usd_low, currency, fx)} ~ ${fmtCost(data.skydive_observation.total_est_equiv_usd_high, currency, fx)}`
+                  : tr('待更多校准样本', 'Needs more samples')}
+              </div>
+              <div className="text-[10px] text-slate-500">{tr('非 Skydive 周期经验标定', 'Non-Skydive calibration')}</div>
+            </div>
+          </div>
+
+          <div className="mt-3 space-y-2 text-xs tabular-nums">
+            {data.skydive_observation.windows.map((w) => (
+              <div
+                key={w.window_id}
+                className={`rounded-lg border p-2.5 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-amber-200/80 bg-white'}`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-medium">
+                    <span>{fmtDateTime(w.start_at)} ~ {fmtDateTime(w.end_at)}</span>
+                    <span className="ml-2 text-[11px] text-slate-400">
+                      {tr('{t} 条任务 · {h} 条活动', '{t} tasks · {h} items', {
+                        t: w.task_count,
+                        h: w.history_item_count.toLocaleString(),
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    {w.skydive_delta_pct !== null && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-300">
+                        {tr('净归因 +{p}pp', 'Net +{p}pp', { p: w.skydive_delta_pct.toFixed(1) })}
+                      </span>
+                    )}
+                    {w.est_sub_cash_alloc_usd > 0 && (
+                      <span className="text-violet-300">
+                        {tr('分摊 {amt}', 'Alloc. {amt}', { amt: fmtCost(w.est_sub_cash_alloc_usd, currency, fx) })}
+                      </span>
+                    )}
+                    {w.est_equiv_usd_high > 0 && (
+                      <span className="text-sky-400">
+                        {tr('等效 {lo}~{hi}', 'Equiv. {lo}~{hi}', {
+                          lo: fmtCost(w.est_equiv_usd_low, currency, fx),
+                          hi: fmtCost(w.est_equiv_usd_high, currency, fx),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {w.calibration_note && (
+                  <div className="mt-1 text-[11px] leading-snug text-slate-400">
+                    {localizeSkydiveNote(w.calibration_note, lang)}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {data.skydive_observation.tasks.length > 0 && (
+            <div className="mt-2.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>
+                  {tr('已读取 {n} 条明文任务标题（按最近活跃排序）', '{n} plaintext task titles (most recent first)', {
+                    n: data.skydive_observation.tasks.length,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSkydiveTasks((v) => !v)}
+                  className="text-amber-400 hover:underline"
+                >
+                  {showSkydiveTasks ? tr('收起任务清单', 'Hide tasks') : tr('展开任务清单', 'Show tasks')}
+                </button>
+              </div>
+              {showSkydiveTasks && (
+                <div className="mt-1.5 max-h-48 space-y-1 overflow-y-auto pr-1 text-[11px] tabular-nums">
+                  {data.skydive_observation.tasks.slice(0, 50).map((st) => (
+                    <div
+                      key={st.task_id}
+                      className={`flex items-center justify-between gap-2 rounded px-2.5 py-1 ${isDark ? 'bg-slate-950/60' : 'bg-white'}`}
+                    >
+                      <span className="min-w-0 truncate" title={st.request_preview || st.title}>
+                        {st.title}
+                      </span>
+                      <span className="shrink-0 text-slate-500">{fmtDateTime(st.updated_at)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Pricing Editor */}
       {showPricing && (

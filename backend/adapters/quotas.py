@@ -37,6 +37,13 @@ _BAILIAN_OAUTH_MISSING_MARKERS = (
     "not logged in",
     "no console token",
 )
+_BAILIAN_OAUTH_RELOGIN_MARKERS = (
+    "the previous oauth refresh did not finish safely",
+    "oauth refresh did not finish safely",
+    "sign in again",
+    "上次 oauth 刷新未安全完成",
+    "请重新登录",
+)
 _BAILIAN_OAUTH_EXPIRED_MARKERS = (
     "expired-console-session",
     "unverified-console-renewal",
@@ -140,11 +147,14 @@ def _summarize_bailian_error(stdout: str, stderr: str, returncode: int | None) -
 
     auth_haystack = f"{message} {code}".lower() if payload is not None else f"{stdout}\n{filtered_stderr}".lower()
     is_missing = any(m in auth_haystack for m in _BAILIAN_OAUTH_MISSING_MARKERS)
+    is_relogin = (not is_missing) and any(m in auth_haystack for m in _BAILIAN_OAUTH_RELOGIN_MARKERS)
     is_401 = str(code).strip() == "401" or bool(_HTTP_401_RE.search(auth_haystack))
-    is_expired = (not is_missing) and (is_401 or any(m in auth_haystack for m in _BAILIAN_OAUTH_EXPIRED_MARKERS))
+    is_expired = (not is_missing) and (not is_relogin) and (is_401 or any(m in auth_haystack for m in _BAILIAN_OAUTH_EXPIRED_MARKERS))
 
     if is_missing:
-        return "auth_missing", f"百炼 CLI 未检测到 OAuth 登录态(code={code})"
+        return "auth_missing", f"百炼 CLI 未检测到 OAuth 登录态(code={code})，请运行 bl login"
+    if is_relogin:
+        return "oauth_relogin_required", "百炼 CLI OAuth 刷新状态失效，请在终端运行 bl login 重新登录"
     if is_expired:
         detail = _sanitize_probe_text(message or f"code={code}", max_len=100)
         return "oauth_expired", f"百炼 CLI OAuth 会话已过期({detail})"
@@ -1007,7 +1017,7 @@ class QuotaPoller:
         if not isinstance(payload, dict):
             # Only treat non-JSON stdout as CLI error (never parse stderr as quota data)
             err_kind, err_msg = _summarize_bailian_error("", stderr, proc.returncode)
-            if err_kind in ("acl_error", "auth_missing", "oauth_expired"):
+            if err_kind in ("acl_error", "auth_missing", "oauth_expired", "oauth_relogin_required"):
                 return None, err_kind, err_msg
             return None, "parse_error", "百炼 CLI 未返回有效 JSON 配额数据"
 

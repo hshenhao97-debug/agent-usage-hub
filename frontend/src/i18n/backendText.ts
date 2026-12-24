@@ -209,7 +209,8 @@ export function localizeQuotaNote(text: string | null | undefined, lang: Lang = 
   } else {
     out = out
       .replace(/^OAuth会话文件访问失败\(code=([^)]+)\): 需保持当前用户私有ACL$/, 'OAuth session file access failed (code=$1): keep current-user private ACL')
-      .replace(/^百炼 CLI 未检测到 OAuth 登录态\(code=([^)]+)\)$/, 'Bailian CLI OAuth login not detected (code=$1)')
+      .replace(/^百炼 CLI 未检测到 OAuth 登录态\(code=([^)]+)\)(?:，请运行 bl login)?$/, 'Bailian CLI OAuth login not detected (code=$1); run bl login')
+      .replace(/^百炼 CLI OAuth 刷新状态失效，请在终端运行 bl login 重新登录$/, 'Bailian CLI OAuth refresh state invalid; run bl login in your terminal to sign in again')
       .replace(/^百炼 CLI OAuth 会话已过期\((.+)\)$/, 'Bailian CLI OAuth session expired ($1)')
       .replace(/^百炼 CLI 返回错误\((.+)\)$/, 'Bailian CLI returned an error ($1)')
       .replace(/^未找到 agy CLI 可执行文件$/, 'agy CLI binary not found')
@@ -240,6 +241,23 @@ export function localizeQuotaNote(text: string | null | undefined, lang: Lang = 
     out = `${out}; fell back to local monthly budget estimate.`;
   }
   return out;
+}
+
+export function localizeSkydiveNote(note: string | null | undefined, lang: Lang = getLang()): string {
+  const raw = String(note || '');
+  if (!raw || lang === 'zh') return raw;
+  return raw
+    .replace('窗口跨越周额度重置，跳过百分比差分（仅保留活动时间线）', 'Window spans a weekly quota reset; percentage delta skipped (activity timeline preserved).')
+    .replace('缺少窗口前后完整 7d_weekly 官方快照锚点，仅展示只读活动时间线', 'Missing bracketing official 7d_weekly snapshots; showing read-only activity timeline.')
+    .replace(
+      /基于 codex-pro 7d_weekly 官方快照差分：([\d.]+)% → ([\d.]+)%（\+([\d.]+)pp），扣除同期常规 Codex 日志消耗（约 ([\d.]+)pp）后净归因 Skydive 约 ([\d.]+)pp/g,
+      'Official codex-pro 7d_weekly delta: $1% → $2% (+$3pp), minus ~$4pp concurrent Codex rollouts = ~$5pp net Skydive attribution'
+    )
+    .replace(
+      /校准样本 (\d+) 段非 Skydive 周期（每 1% 约 \$([\d.]+)–\$([\d.]+)）/g,
+      'Calibrated from $1 non-Skydive intervals (~$$$2–$$$3 per 1%)'
+    )
+    .replace(/；/g, '; ');
 }
 
 export function localizeDelegationNote(note: string | null | undefined, fromLabel?: string, lang: Lang = getLang()): string {
@@ -337,6 +355,20 @@ export function localizeDiagnosticFinding(
 
   switch (f.id) {
     case 'cache_drift': {
+      if (f.severity === 'good') {
+        m = hl.match(/周期内缓存命中率达 ([\d.]+)%/);
+        return {
+          ...f,
+          title: 'Healthy Cache Reuse',
+          category: 'Cache Efficiency',
+          headline: m ? `Overall cache hit rate reached ${m[1]}% with stable reuse` : hl,
+          benchmark: 'Target ≥ 85%',
+          explanation:
+            'Most multi-turn sessions reused prior prompt caches effectively, keeping repeat input costs low.',
+          recommendation: 'Keep your current session reuse workflow.',
+          affected_items: items,
+        };
+      }
       m = hl.match(/发现 (\d+) 个高消耗任务缓存命中率偏低（整体命中率 ([\d.]+)%）/);
       return {
         ...f,

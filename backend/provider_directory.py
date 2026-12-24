@@ -326,6 +326,33 @@ AGENT_DIRECTORY: dict[str, dict[str, Any]] = {
         "default_account_id": "claude-sub",
         "default_billing": "subscription",
     },
+    "deepseek-dsh": {
+        "agent_id": "deepseek-dsh",
+        "display_name": "DeepSeek Harness (dsh)",
+        "platform": "deepseek",
+        "card_group": "deepseek-dsh",
+        "card_label": "DeepSeek (dsh)",
+        "default_account_id": "deepseek-api",
+        "default_billing": "api",
+    },
+    "gemini-cli": {
+        "agent_id": "gemini-cli",
+        "display_name": "Gemini CLI",
+        "platform": "google",
+        "card_group": "gemini-cli",
+        "card_label": "Gemini CLI",
+        "default_account_id": "gemini-api",
+        "default_billing": "api",
+    },
+    "opencode": {
+        "agent_id": "opencode",
+        "display_name": "OpenCode",
+        "platform": "opencode",
+        "card_group": "opencode",
+        "card_label": "OpenCode",
+        "default_account_id": None,
+        "default_billing": "api",
+    },
 }
 
 PROVIDER_ALIASES: dict[str, str] = {
@@ -423,6 +450,11 @@ def detect_installed_agents(*, bypass_cache: bool = False) -> dict[str, bool]:
         os.environ.get("KIMI_CODE_HOME", ""),
         os.environ.get("HANA_HOME", ""),
         os.environ.get("CLAUDE_CONFIG_DIR", ""),
+        os.environ.get("DSH_HOME", ""),
+        os.environ.get("GEMINI_CLI_HOME", ""),
+        os.environ.get("OPENCODE_DATA", ""),
+        os.environ.get("XDG_DATA_HOME", ""),
+        os.environ.get("LOCALAPPDATA", ""),
     )
     now_mono = time.monotonic()
     if not bypass_cache:
@@ -441,6 +473,17 @@ def detect_installed_agents(*, bypass_cache: bool = False) -> dict[str, bool]:
     kimi_code_home = Path(os.environ.get("KIMI_CODE_HOME") or (home / ".kimi-code"))
     hana_home = Path(os.environ.get("HANA_HOME") or (home / ".hanako"))
     claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (home / ".claude"))
+    dsh_home = Path(os.environ.get("DSH_HOME") or (home / ".dsh"))
+    gcli_home = Path(os.environ.get("GEMINI_CLI_HOME") or (home / ".gemini"))
+    opencode_candidates = []
+    if os.environ.get("OPENCODE_DATA", "").strip():
+        oc_p = Path(os.environ["OPENCODE_DATA"].strip())
+        opencode_candidates.extend([oc_p, oc_p / "opencode.db", oc_p / "opencode" / "opencode.db"])
+    if os.environ.get("XDG_DATA_HOME", "").strip():
+        opencode_candidates.append(Path(os.environ["XDG_DATA_HOME"].strip()) / "opencode" / "opencode.db")
+    opencode_candidates.append(home / ".local" / "share" / "opencode" / "opencode.db")
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA", "").strip():
+        opencode_candidates.append(Path(os.environ["LOCALAPPDATA"].strip()) / "opencode" / "opencode.db")
 
     detected = {
         "codex": (codex_home / "sessions").is_dir() or (codex_home / "state_5.sqlite").is_file(),
@@ -450,6 +493,9 @@ def detect_installed_agents(*, bypass_cache: bool = False) -> dict[str, bool]:
         "kimi-code": (kimi_code_home / "sessions").is_dir() or (kimi_code_home / "credentials").is_dir(),
         "hanako": hana_home.is_dir(),
         "claude": (claude_home / "projects").is_dir(),
+        "deepseek-dsh": (dsh_home / "sessions").is_dir() or (dsh_home / "sessions.sqlite").is_file() or (dsh_home / "dsh.db").is_file(),
+        "gemini-cli": (gcli_home / "tmp").is_dir() and any((gcli_home / "tmp").glob("*/chats")),
+        "opencode": any(p.is_file() for p in opencode_candidates),
     }
     with _INSTALLED_CACHE_LOCK:
         _INSTALLED_CACHE_ENTRY = (env_key, now_mono, dict(detected))

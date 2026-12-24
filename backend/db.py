@@ -322,6 +322,48 @@ CREATE TABLE IF NOT EXISTS historical_backfills (
 
 CREATE INDEX IF NOT EXISTS idx_backfills_agent_date ON historical_backfills(agent_id, local_date);
 CREATE INDEX IF NOT EXISTS idx_backfills_project ON historical_backfills(project_name);
+
+CREATE TABLE IF NOT EXISTS skydive_windows (
+    window_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    scope_id TEXT NOT NULL DEFAULT 'default',
+    start_at TEXT NOT NULL,
+    end_at TEXT NOT NULL,
+    local_date TEXT NOT NULL,
+    task_count INTEGER NOT NULL DEFAULT 0,
+    history_item_count INTEGER NOT NULL DEFAULT 0,
+    kinds_json TEXT NOT NULL DEFAULT '{}',
+    quota_before_pct REAL,
+    quota_after_pct REAL,
+    raw_delta_pct REAL,
+    concurrent_codex_tokens INTEGER NOT NULL DEFAULT 0,
+    concurrent_codex_equiv_usd REAL NOT NULL DEFAULT 0.0,
+    concurrent_codex_est_pct REAL NOT NULL DEFAULT 0.0,
+    skydive_delta_pct REAL,
+    est_sub_cash_alloc_usd REAL NOT NULL DEFAULT 0.0,
+    est_equiv_usd_low REAL NOT NULL DEFAULT 0.0,
+    est_equiv_usd_high REAL NOT NULL DEFAULT 0.0,
+    calibration_note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_skydive_windows_date ON skydive_windows(local_date DESC, start_at DESC);
+
+CREATE TABLE IF NOT EXISTS skydive_tasks (
+    task_id TEXT PRIMARY KEY,
+    window_id TEXT NOT NULL,
+    scope_id TEXT NOT NULL DEFAULT 'default',
+    title TEXT NOT NULL DEFAULT '',
+    request_preview TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    local_date TEXT NOT NULL,
+    wire_bytes INTEGER NOT NULL DEFAULT 0,
+    history_item_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_skydive_tasks_window ON skydive_tasks(window_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_skydive_tasks_date ON skydive_tasks(local_date DESC);
 """
 
 
@@ -2727,6 +2769,132 @@ class UsageDatabase:
                 "effective_tokens": int(sum_row["effective_tokens"] or 0) if sum_row else 0,
                 "estimated_cost_usd": round(float(sum_row["estimated_cost_usd"] or 0.0), 4) if sum_row else 0.0,
                 "items": items,
+            }
+
+    def replace_skydive_observations(
+        self,
+        windows: list[dict[str, Any]],
+        tasks: list[dict[str, Any]],
+    ) -> dict[str, int]:
+        """Atomically replace isolated Skydive observation tables (never writes to usage_events)."""
+        with self.write_conn() as conn:
+            conn.execute("DELETE FROM skydive_tasks")
+            conn.execute("DELETE FROM skydive_windows")
+            if windows:
+                conn.executemany(
+                    """
+                    INSERT INTO skydive_windows(
+                        window_id, account_id, scope_id, start_at, end_at, local_date,
+                        task_count, history_item_count, kinds_json,
+                        quota_before_pct, quota_after_pct, raw_delta_pct,
+                        concurrent_codex_tokens, concurrent_codex_equiv_usd, concurrent_codex_est_pct,
+                        skydive_delta_pct, est_sub_cash_alloc_usd, est_equiv_usd_low, est_equiv_usd_high,
+                        calibration_note, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            str(w["window_id"]),
+                            str(w.get("account_id") or "codex-pro"),
+                            str(w.get("scope_id") or "default"),
+                            str(w.get("start_at") or ""),
+                            str(w.get("end_at") or ""),
+                            str(w.get("local_date") or ""),
+                            int(w.get("task_count") or 0),
+                            int(w.get("history_item_count") or 0),
+                            str(w.get("kinds_json") or "{}"),
+                            w.get("quota_before_pct"),
+                            w.get("quota_after_pct"),
+                            w.get("raw_delta_pct"),
+                            int(w.get("concurrent_codex_tokens") or 0),
+                            float(w.get("concurrent_codex_equiv_usd") or 0.0),
+                            float(w.get("concurrent_codex_est_pct") or 0.0),
+                            w.get("skydive_delta_pct"),
+                            float(w.get("est_sub_cash_alloc_usd") or 0.0),
+                            float(w.get("est_equiv_usd_low") or 0.0),
+                            float(w.get("est_equiv_usd_high") or 0.0),
+                            str(w.get("calibration_note") or ""),
+                            str(w.get("updated_at") or ""),
+                        )
+                        for w in windows
+                    ],
+                )
+            if tasks:
+                conn.executemany(
+                    """
+                    INSERT INTO skydive_tasks(
+                        task_id, window_id, scope_id, title, request_preview,
+                        created_at, updated_at, local_date, wire_bytes, history_item_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            str(t["task_id"]),
+                            str(t["window_id"]),
+                            str(t.get("scope_id") or "default"),
+                            str(t.get("title") or ""),
+                            str(t.get("request_preview") or ""),
+                            str(t.get("created_at") or ""),
+                            str(t.get("updated_at") or ""),
+                            str(t.get("local_date") or ""),
+                            int(t.get("wire_bytes") or 0),
+                            int(t.get("history_item_count") or 0),
+                        )
+                        for t in tasks
+                    ],
+                )
+        self.bump_data_version()
+        return {"written_windows": len(windows), "written_tasks": len(tasks)}
+
+    def list_skydive_observations(
+        self,
+        *,
+        limit_windows: int = 50,
+        limit_tasks: int = 200,
+    ) -> dict[str, Any]:
+        with self.read_conn() as conn:
+            sum_row = conn.execute(
+                """
+                SELECT COUNT(*) AS window_count,
+                       COALESCE(SUM(task_count), 0) AS task_count,
+                       COALESCE(SUM(history_item_count), 0) AS history_item_count,
+                       COALESCE(SUM(COALESCE(skydive_delta_pct, 0.0)), 0.0) AS total_skydive_delta_pct,
+                       COALESCE(SUM(est_sub_cash_alloc_usd), 0.0) AS total_est_sub_cash_alloc_usd,
+                       COALESCE(SUM(est_equiv_usd_low), 0.0) AS total_est_equiv_usd_low,
+                       COALESCE(SUM(est_equiv_usd_high), 0.0) AS total_est_equiv_usd_high,
+                       MAX(updated_at) AS last_synced_at
+                FROM skydive_windows
+                """
+            ).fetchone()
+            win_rows = conn.execute(
+                "SELECT * FROM skydive_windows ORDER BY start_at DESC LIMIT ?",
+                (limit_windows,),
+            ).fetchall()
+            task_rows = conn.execute(
+                "SELECT * FROM skydive_tasks ORDER BY updated_at DESC, wire_bytes DESC LIMIT ?",
+                (limit_tasks,),
+            ).fetchall()
+            windows_out = []
+            for r in win_rows:
+                d = dict(r)
+                try:
+                    d["kinds"] = json.loads(d.pop("kinds_json", "{}") or "{}")
+                except Exception:
+                    d["kinds"] = {}
+                windows_out.append(d)
+            tasks_out = [dict(r) for r in task_rows]
+            return {
+                "source_kind": "quota_delta_est",
+                "window_count": int(sum_row["window_count"] or 0) if sum_row else 0,
+                "task_count": int(sum_row["task_count"] or 0) if sum_row else 0,
+                "history_item_count": int(sum_row["history_item_count"] or 0) if sum_row else 0,
+                "total_skydive_delta_pct": round(float(sum_row["total_skydive_delta_pct"] or 0.0), 2) if sum_row else 0.0,
+                "total_est_sub_cash_alloc_usd": round(float(sum_row["total_est_sub_cash_alloc_usd"] or 0.0), 4) if sum_row else 0.0,
+                "total_est_equiv_usd_low": round(float(sum_row["total_est_equiv_usd_low"] or 0.0), 2) if sum_row else 0.0,
+                "total_est_equiv_usd_high": round(float(sum_row["total_est_equiv_usd_high"] or 0.0), 2) if sum_row else 0.0,
+                "last_synced_at": sum_row["last_synced_at"] if sum_row else None,
+                "windows": windows_out,
+                "tasks": tasks_out,
             }
 
     @staticmethod

@@ -1266,6 +1266,62 @@ export const TaskBundleModal: React.FC<Props> = ({
                   )}
                 </div>
               )}
+
+              {includeBackfill && data.skydive_summary && data.skydive_summary.matched_task_count > 0 && (
+                <div className={`rounded-xl border border-dashed p-3.5 text-xs ${isDark ? 'border-amber-500/40 bg-amber-950/15' : 'border-amber-300 bg-amber-50/40'}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-amber-300">
+                      {tr(
+                        '[Skydive 黑盒观察 · 独立估算] 匹配 {m} / {tot} 条窗口任务（不计入上方精确账单）',
+                        '[Skydive Black-Box · Separate Est.] Matched {m} / {tot} window tasks (excluded from exact totals above)',
+                        {
+                          m: data.skydive_summary.matched_task_count,
+                          tot: data.skydive_summary.window_total_tasks,
+                        }
+                      )}
+                    </div>
+                    <div className="tabular-nums text-slate-300">
+                      {tr('按比例归因 ', 'Attributed ')}
+                      <strong className="text-amber-400">+{data.skydive_summary.attributed_delta_pct.toFixed(1)}pp</strong>
+                      {data.skydive_summary.window_skydive_delta_pct > data.skydive_summary.attributed_delta_pct && (
+                        <span className="ml-1 text-[10px] text-slate-400">
+                          {tr('(窗口总净归因 +{w}pp)', '(window net +{w}pp)', {
+                            w: data.skydive_summary.window_skydive_delta_pct.toFixed(1),
+                          })}
+                        </span>
+                      )}{' '}
+                      · {tr('订阅分摊 ', 'Sub alloc. ')}
+                      <strong className="text-violet-300">
+                        {fmtCost(data.skydive_summary.est_sub_cash_alloc_usd, currency, fx)}
+                      </strong>
+                      {data.skydive_summary.est_equiv_usd_high > 0 && (
+                        <span className="ml-1.5 text-sky-400">
+                          · {tr('等效区间 ', 'Equiv. ')}
+                          {fmtCost(data.skydive_summary.est_equiv_usd_low, currency, fx)}~{fmtCost(data.skydive_summary.est_equiv_usd_high, currency, fx)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-1 text-[10px] text-slate-400">
+                    {tr(
+                      '仅基于明文任务标题与官方 7d_weekly 额度差分按匹配占比估算，绝不解密密文，仅供独立参考。',
+                      'Estimated strictly from plaintext task titles and official 7d_weekly quota deltas; ciphertext is never decrypted.'
+                    )}
+                  </div>
+                  {(data.skydive_tasks?.length || 0) > 0 && (
+                    <div className="mt-2 max-h-36 space-y-1 overflow-y-auto pr-1 text-[11px] tabular-nums">
+                      {(data.skydive_tasks || []).slice(0, 30).map((st) => (
+                        <div key={st.task_id} className="flex items-center justify-between gap-2 rounded bg-slate-950/50 px-2.5 py-1">
+                          <span className="min-w-0 truncate" title={st.request_preview || st.title}>
+                            {st.title}
+                          </span>
+                          <span className="shrink-0 text-slate-400">{fmtDateTime(st.updated_at)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>

@@ -15,8 +15,12 @@ from .adapters.antigravity import AntigravityAdapter
 from .adapters.base import BaseAdapter
 from .adapters.claude import ClaudeAdapter
 from .adapters.codex import CodexAdapter
+from .adapters.codex_skydive import CodexSkydiveObserver
+from .adapters.deepseek_dsh import DeepSeekHarnessAdapter
+from .adapters.gemini_cli import GeminiCliAdapter
 from .adapters.hanako import HanakoAdapter
 from .adapters.kimi import KimiAdapter
+from .adapters.opencode import OpenCodeAdapter
 from .adapters.quotas import QuotaPoller
 from .aggregator import UsageAggregator
 from .config import format_utc
@@ -64,7 +68,11 @@ class CollectorManager:
             AntigravityAdapter(),
             KimiAdapter(),
             ClaudeAdapter(),
+            DeepSeekHarnessAdapter(),
+            GeminiCliAdapter(),
+            OpenCodeAdapter(),
         ]
+        self.skydive_observer = CodexSkydiveObserver()
         self.quota_poller = QuotaPoller(
             cfg,
             async_cli_refresh=True,
@@ -489,6 +497,14 @@ class CollectorManager:
                     ):
                         bf_stats = ad.sync_state_backfills(self.db)
                         summary["adapters"]["codex_state_backfill"] = bf_stats
+                    if isinstance(ad, CodexAdapter) and (only_adapters is None or "codex" in only_adapters):
+                        try:
+                            sd_stats = self.skydive_observer.sync(self.db)
+                            if sd_stats.get("written_windows") or sd_stats.get("written_tasks"):
+                                summary["adapters"]["codex_skydive"] = sd_stats
+                                changed = True
+                        except Exception as sd_exc:
+                            log_event(f"[collector] codex_skydive observe skipped: {type(sd_exc).__name__}", level=30)
                 except Exception as exc:
                     if isinstance(exc, (sqlite3.OperationalError, sqlite3.DatabaseError)):
                         had_db_error = True

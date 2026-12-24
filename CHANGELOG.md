@@ -4,6 +4,16 @@ All notable public changes to **Agent Usage Hub** are documented in this file.
 
 Runtime SQLite databases and user configuration overrides live outside the repository in `~/.agent-usage-hub/` (or `AGENT_USAGE_HUB_DATA_DIR`).
 
+## [v2.2.0] - 2026-12-24
+
+### Highlights
+
+- **Full bilingual web dashboard (English / 简体中文)**:
+  - Added a zero-dependency React i18n layer (`frontend/src/i18n/index.tsx`, `frontend/src/i18n/backendText.ts`) with automatic browser-locale detection (`navigator.language`), `?lang=en|zh` query override, `localStorage` persistence, locale-aware default currency (`$` in EN / `¥` in ZH when unset), and an instant top-bar `EN / 中` toggle.
+  - Localized all 8 views (`Overview`, `Work Ledger`, `Tasks`, `Quotas & Cost`, `Diagnostics`, `Models`, `Projects`, `Live`), all modals & drawers (`TaskBundleModal`, `TaskDrawer`, `CostBreakdownModal`, `CalibrateModal`, `ErrorEventsModal`), all ECharts legends/axes/tooltips, `format.ts` relative/countdown/status formatters, and backend-originated display labels (default account names, quota probe/evidence notes, delegation notes, WorkLedger system buckets, and all 10 diagnostic rule templates) without breaking any backend API contract.
+  - Added `tests/ui_i18n_playwright.py` enforcing zero stray Chinese characters across all 8 views and key modals/drawers in English mode plus 5-viewport geometric checks (`1440×900`, `1024×768`, `390×844`, `412×915`, `844×390`) and live toggle / reload persistence.
+  - Refreshed repository preview screenshots into dedicated English (`docs/images/*.png`) and Simplified Chinese (`docs/images/zh/*.png`) sets generated from `--demo`.
+
 ## [v2.1.0] - 2026-12-24
 
 ### Highlights

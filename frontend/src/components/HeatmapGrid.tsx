@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { fmtCost, fmtExact, fmtTokens } from '../format';
+import { useI18n } from '../i18n';
 
 interface HeatmapDay {
   date: string;
@@ -28,6 +29,7 @@ export const HeatmapGrid: React.FC<Props> = ({
   onSelectDate,
   isDark,
 }) => {
+  const { lang, tr } = useI18n();
   const [metric, setMetric] = useState<'tokens' | 'cost' | 'requests'>('tokens');
   const [hovered, setHovered] = useState<HeatmapDay | null>(null);
 
@@ -63,12 +65,16 @@ export const HeatmapGrid: React.FC<Props> = ({
         const ym = valid.date.slice(0, 7);
         if (ym !== lastMonth) {
           lastMonth = ym;
-          mLabels.push({ col: idx, text: `${parseInt(valid.date.slice(5, 7), 10)}月` });
+          const mLabel =
+            lang === 'en'
+              ? new Date(valid.date + 'T00:00:00').toLocaleString('en-US', { month: 'short' })
+              : `${parseInt(valid.date.slice(5, 7), 10)}月`;
+          mLabels.push({ col: idx, text: mLabel });
         }
       }
     });
     return { weeks: cols, monthLabels: mLabels };
-  }, [days, metric]);
+  }, [days, metric, lang]);
 
   const cellColor = (lvl: number) => {
     if (isDark) {
@@ -93,16 +99,16 @@ export const HeatmapGrid: React.FC<Props> = ({
     <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-semibold">活动热力图</h3>
+          <h3 className="text-sm font-semibold">{tr('活动热力图', 'Activity Heatmap')}</h3>
           <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            点击任意日期查看当日明细
+            {tr('点击任意日期查看当日明细', 'Click any day to inspect that date')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {([
-            ['tokens', 'Token'],
-            ['cost', '费用'],
-            ['requests', '请求数'],
+            ['tokens', tr('Token', 'Tokens')],
+            ['cost', tr('费用', 'Cost')],
+            ['requests', tr('请求数', 'Requests')],
           ] as const).map(([k, lbl]) => (
             <button
               key={k}
@@ -120,9 +126,9 @@ export const HeatmapGrid: React.FC<Props> = ({
           ))}
           <span className="mx-1 text-slate-600">|</span>
           {[
-            [28, '28天'],
-            [182, '26周'],
-            [365, '全年'],
+            [28, tr('28天', '28d')],
+            [182, tr('26周', '26w')],
+            [365, tr('全年', '1y')],
           ].map(([d, lbl]) => (
             <button
               key={d}
@@ -155,9 +161,9 @@ export const HeatmapGrid: React.FC<Props> = ({
           </div>
           <div className="flex gap-1">
             <div className="flex flex-col justify-between py-[1px] pr-1 text-[10px] text-slate-500">
-              <span>日</span>
-              <span>三</span>
-              <span>六</span>
+              <span>{tr('日', 'Sun')}</span>
+              <span>{tr('三', 'Wed')}</span>
+              <span>{tr('六', 'Sat')}</span>
             </div>
             <div className="flex gap-[3px]">
               {weeks.map((col, ci) => (
@@ -194,18 +200,18 @@ export const HeatmapGrid: React.FC<Props> = ({
               {' · '}
               {fmtCost(hovered.cost_usd, currency, fx)}
               {' · '}
-              {hovered.requests} 次请求
+              {tr('{n} 次请求', '{n} requests', { n: hovered.requests })}
             </span>
           ) : (
-            <span>悬停色块查看当日 Token、费用与请求数</span>
+            <span>{tr('悬停色块查看当日 Token、费用与请求数', 'Hover a cell for daily tokens, cost, and requests')}</span>
           )}
         </div>
         <div className="flex items-center gap-1 text-[11px]">
-          <span>低</span>
+          <span>{tr('低', 'Less')}</span>
           {[0, 1, 2, 3, 4].map((lvl) => (
             <span key={lvl} className={`inline-block h-2.5 w-2.5 rounded-[2px] border ${cellColor(lvl)}`} />
           ))}
-          <span>高</span>
+          <span>{tr('高', 'More')}</span>
         </div>
       </div>
     </div>

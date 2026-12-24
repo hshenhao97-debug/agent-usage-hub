@@ -130,7 +130,8 @@ def check_sort(browser, url: str, size: tuple[int, int], output: Path) -> None:
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.goto(url, wait_until="domcontentloaded")
+    zh_url = f"{url}{'&' if '?' in url else '?'}lang=zh"
+    page.goto(zh_url, wait_until="domcontentloaded")
     cards = page.locator("[data-quota-account]")
     before = order(page)
     assert len(set(before)) == len(before) >= 2

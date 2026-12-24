@@ -28,6 +28,8 @@ import {
   loginWithToken,
 } from './api';
 import { fmtRelativeAgo, fmtTimeShort, localDateOffset } from './format';
+import { useI18n } from './i18n';
+import { localizeBackendError, localizeQuotaNote } from './i18n/backendText';
 import { FreshnessResponse, OverviewResponse, QuotaAccount } from './types';
 import type { CostModalTab } from './components/CostBreakdownModal';
 import { OverviewView } from './views/OverviewView';
@@ -53,9 +55,10 @@ type TabKey = 'overview' | 'work-ledger' | 'diagnostics' | 'tasks' | 'models' | 
 type DatePreset = 'today' | 'yesterday' | '7d' | '30d' | 'ytd' | 'all' | 'custom';
 type TaskSortField = 'last_active' | 'total_tokens' | 'cost_usd' | 'api_cost_usd';
 
-const ViewFallback = () => (
-  <div className="py-20 text-center text-xs text-slate-400">正在加载页面...</div>
-);
+const ViewFallback = () => {
+  const { tr } = useI18n();
+  return <div className="py-20 text-center text-xs text-slate-400">{tr('正在加载页面...', 'Loading view...')}</div>;
+};
 
 const OVERVIEW_SWR_PREFIX = 'usage_hub_overview_swr_v2';
 const OVERVIEW_SWR_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -101,12 +104,21 @@ function clearAllOverviewSwr(): void {
 }
 
 export default function App() {
+  const { lang, tr, toggleLang } = useI18n();
   const [tab, setTab] = useState<TabKey>('overview');
   const [preset, setPreset] = useState<DatePreset>('today');
   const [startDate, setStartDate] = useState<string>(() => localDateOffset(0));
   const [endDate, setEndDate] = useState<string>(() => localDateOffset(0));
   const [heatmapDays, setHeatmapDays] = useState<number>(182);
-  const [currency, setCurrency] = useState<'CNY' | 'USD'>('CNY');
+  const [currency, setCurrency] = useState<'CNY' | 'USD'>(() => {
+    try {
+      const saved = localStorage.getItem('usage_hub_currency');
+      if (saved === 'CNY' || saved === 'USD') return saved;
+    } catch {
+      // ignore
+    }
+    return lang === 'en' ? 'USD' : 'CNY';
+  });
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     const p = new URLSearchParams(window.location.search);
@@ -125,7 +137,7 @@ export default function App() {
 
   const [syncingNow, setSyncingNow] = useState(false);
   const [backfillingAll, setBackfillingAll] = useState(false);
-  const [backfillMsg, setBackfillMsg] = useState('');
+  const [backfillNotice, setBackfillNotice] = useState<{ kind: 'running' | 'done'; added?: number } | null>(null);
   const [showHealth, setShowHealth] = useState(false);
   const [showMobileMore, setShowMobileMore] = useState(false);
 
@@ -172,6 +184,16 @@ export default function App() {
     document.documentElement.classList.toggle('dark', isDark);
     localStorage.setItem('usage_hub_theme', isDark ? 'dark' : 'light');
   }, [isDark]);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('usage_hub_currency');
+      if (saved === 'CNY' || saved === 'USD') return;
+    } catch {
+      // ignore
+    }
+    setCurrency(lang === 'en' ? 'USD' : 'CNY');
+  }, [lang]);
 
   // Listen to host postMessage theme updates (Antigravity MCP App / Hanako Webview host) without reloading iframe
   useEffect(() => {
@@ -544,7 +566,7 @@ export default function App() {
 
   const triggerBackfillAll = async () => {
     setBackfillingAll(true);
-    setBackfillMsg('正在后台导入更早历史日志...');
+    setBackfillNotice({ kind: 'running' });
     try {
       await apiPost('api/v1/sync/backfill_all', {});
       const poll = window.setInterval(async () => {
@@ -554,9 +576,9 @@ export default function App() {
             window.clearInterval(poll);
             setBackfillingAll(false);
             const added = st.last_result?.total_inserted_events ?? 0;
-            setBackfillMsg(`历史记录补全完成（新增 ${added} 条记录）`);
+            setBackfillNotice({ kind: 'done', added });
             bumpAllVisible();
-            window.setTimeout(() => setBackfillMsg(''), 6000);
+            window.setTimeout(() => setBackfillNotice(null), 6000);
           }
         } catch {
           window.clearInterval(poll);
@@ -565,8 +587,23 @@ export default function App() {
       }, 2500);
     } catch {
       setBackfillingAll(false);
-      setBackfillMsg('');
+      setBackfillNotice(null);
     }
+  };
+
+  const displayAuthError = (msg: string) => {
+    if (msg === '无法验证访问权限，请确认本地服务已启动后重试') {
+      return tr(msg, 'Unable to verify access. Make sure the local server is running and retry.');
+    }
+    if (msg === '请输入访问口令') return tr(msg, 'Please enter your access token.');
+    if (msg === '验证失败') return tr(msg, 'Verification failed');
+    return localizeBackendError(msg, lang);
+  };
+
+  const displayErr = (msg: string) => {
+    if (msg === '连接 Agent Usage Hub 失败') return tr(msg, 'Failed to connect to Agent Usage Hub');
+    if (msg === '手动同步失败') return tr(msg, 'Manual sync failed');
+    return localizeBackendError(msg, lang);
   };
 
   const diagAlerts =
@@ -574,14 +611,14 @@ export default function App() {
     (overview?.diagnostics_summary?.summary.warning_count || 0);
 
   const navItems: { key: TabKey; label: string; shortLabel?: string; icon: React.ReactNode; mobile?: boolean; badge?: number }[] = [
-    { key: 'overview', label: '总览', icon: <LayoutDashboard className="h-4 w-4" />, mobile: true },
-    { key: 'work-ledger', label: '工作台账', shortLabel: '台账', icon: <Briefcase className="h-4 w-4" /> },
-    { key: 'tasks', label: '任务', icon: <ListChecks className="h-4 w-4" />, mobile: true },
-    { key: 'quotas', label: '额度与成本', shortLabel: '额度', icon: <Gauge className="h-4 w-4" />, mobile: true },
-    { key: 'diagnostics', label: '诊断', icon: <HeartPulse className="h-4 w-4" />, mobile: true, badge: diagAlerts },
-    { key: 'models', label: '模型', icon: <Cpu className="h-4 w-4" /> },
-    { key: 'projects', label: '项目', icon: <FolderKanban className="h-4 w-4" /> },
-    { key: 'live', label: '实时流水', icon: <Radio className="h-4 w-4" /> },
+    { key: 'overview', label: tr('总览', 'Overview'), icon: <LayoutDashboard className="h-4 w-4" />, mobile: true },
+    { key: 'work-ledger', label: tr('工作台账', 'Ledger'), shortLabel: tr('台账', 'Ledger'), icon: <Briefcase className="h-4 w-4" /> },
+    { key: 'tasks', label: tr('任务', 'Tasks'), icon: <ListChecks className="h-4 w-4" />, mobile: true },
+    { key: 'quotas', label: tr('额度与成本', 'Quotas'), shortLabel: tr('额度', 'Quotas'), icon: <Gauge className="h-4 w-4" />, mobile: true },
+    { key: 'diagnostics', label: tr('诊断', 'Health'), icon: <HeartPulse className="h-4 w-4" />, mobile: true, badge: diagAlerts },
+    { key: 'models', label: tr('模型', 'Models'), icon: <Cpu className="h-4 w-4" /> },
+    { key: 'projects', label: tr('项目', 'Projects'), icon: <FolderKanban className="h-4 w-4" /> },
+    { key: 'live', label: tr('实时流水', 'Live'), icon: <Radio className="h-4 w-4" /> },
   ];
 
   const fx = overview?.exchange_rate_cny_per_usd || 7.25;
@@ -640,12 +677,12 @@ export default function App() {
             {/* Date Preset Pills — includes 今年 (YTD) and 迄今为止 (All-time) */}
             <div className={`inline-flex items-center rounded-lg border p-0.5 ${isDark ? 'border-slate-800 bg-slate-900' : 'border-slate-200 bg-slate-100'}`}>
               {([
-                ['today', '今日'],
-                ['yesterday', '昨日'],
-                ['7d', '7天'],
-                ['30d', '30天'],
-                ['ytd', '今年'],
-                ['all', '迄今为止'],
+                ['today', tr('今日', 'Today')],
+                ['yesterday', tr('昨日', '1d')],
+                ['7d', tr('7天', '7d')],
+                ['30d', tr('30天', '30d')],
+                ['ytd', tr('今年', 'YTD')],
+                ['all', tr('迄今为止', 'All')],
               ] as const).map(([k, lbl]) => (
                 <button
                   key={k}
@@ -669,7 +706,7 @@ export default function App() {
                 type="button"
                 onClick={triggerBackfillAll}
                 disabled={backfillingAll}
-                title="扫描本机更早期的历史日志文件并导入"
+                title={tr('扫描本机更早期的历史日志文件并导入', 'Scan and import older local session logs')}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] whitespace-nowrap transition ${
                   isDark
                     ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25'
@@ -677,13 +714,14 @@ export default function App() {
                 }`}
               >
                 <Database className={`h-3 w-3 ${backfillingAll ? 'animate-pulse' : ''}`} />
-                {backfillingAll ? '导入中...' : '补全更早历史'}
+                {backfillingAll ? tr('导入中...', 'Importing...') : tr('补全更早历史', 'Backfill Logs')}
               </button>
             )}
 
             <div className="hidden items-center gap-1 lg:flex">
               <input
                 type="date"
+                aria-label={tr('开始日期', 'Start date')}
                 value={resolvedStart}
                 onChange={(e) => {
                   setPreset('custom');
@@ -698,6 +736,7 @@ export default function App() {
               <span className="text-slate-500">~</span>
               <input
                 type="date"
+                aria-label={tr('结束日期', 'End date')}
                 value={resolvedEnd}
                 onChange={(e) => {
                   setPreset('custom');
@@ -716,6 +755,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowHealth((v) => !v)}
+                title={tr('查看数据同步状态', 'View collector sync status')}
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] tabular-nums whitespace-nowrap ${
                   isDark ? 'border-slate-800 bg-slate-900 hover:border-slate-700' : 'border-slate-200 bg-white hover:border-slate-300'
                 }`}
@@ -726,7 +766,7 @@ export default function App() {
                   }`}
                 />
                 <span className="hidden sm:inline">
-                  {sseState === 'connected' ? '实时' : '重连中'} · {fmtTimeShort(latestUpdatedAt)}
+                  {sseState === 'connected' ? tr('实时', 'Live') : tr('重连中', 'Syncing')} · {fmtTimeShort(latestUpdatedAt)}
                 </span>
                 <span className="sm:hidden">{fmtTimeShort(latestUpdatedAt)}</span>
               </button>
@@ -738,9 +778,9 @@ export default function App() {
                   }`}
                 >
                   <div className="mb-2 flex items-center justify-between text-xs font-semibold">
-                    <span>数据同步状态</span>
+                    <span>{tr('数据同步状态', 'Sync Status')}</span>
                     <span className="text-[10px] font-normal text-slate-400">
-                      历史最早 {overview.all_time?.earliest_date}
+                      {tr('历史最早 {date}', 'Since {date}', { date: overview.all_time?.earliest_date || '—' })}
                     </span>
                   </div>
                   <div className="space-y-1.5 text-xs">
@@ -756,7 +796,7 @@ export default function App() {
                                 : 'bg-rose-400'
                             }`}
                           />
-                          <span className="truncate font-mono" title={hb.error_message || hb.status}>
+                          <span className="truncate font-mono" title={localizeQuotaNote(hb.error_message, lang) || hb.status}>
                             {hb.adapter_id}
                           </span>
                         </span>
@@ -772,25 +812,50 @@ export default function App() {
               type="button"
               onClick={triggerManualSync}
               disabled={syncingNow}
-              title="立即同步全部日志与余额"
-              className={`rounded-lg border p-1.5 ${isDark ? 'border-slate-800 bg-slate-900 hover:bg-slate-800' : 'border-slate-200 bg-white hover:bg-slate-100'}`}
+              title={tr('立即同步全部日志与余额', 'Sync all logs and balances now')}
+              aria-label={tr('立即同步全部日志与余额', 'Sync all logs and balances now')}
+              className={`shrink-0 rounded-lg border p-1.5 ${isDark ? 'border-slate-800 bg-slate-900 hover:bg-slate-800' : 'border-slate-200 bg-white hover:bg-slate-100'}`}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncingNow ? 'animate-spin text-indigo-400' : ''}`} />
             </button>
 
             <button
               type="button"
-              onClick={() => setCurrency((c) => (c === 'CNY' ? 'USD' : 'CNY'))}
-              className={`rounded-lg border px-2 py-1 text-[11px] font-semibold ${isDark ? 'border-slate-800 bg-slate-900 hover:bg-slate-800' : 'border-slate-200 bg-white hover:bg-slate-100'}`}
+              onClick={() =>
+                setCurrency((c) => {
+                  const next = c === 'CNY' ? 'USD' : 'CNY';
+                  try {
+                    localStorage.setItem('usage_hub_currency', next);
+                  } catch {
+                    // ignore
+                  }
+                  return next;
+                })
+              }
+              title={tr('切换显示币种（人民币 / 美元）', 'Switch display currency (CNY / USD)')}
+              aria-label={tr('切换显示币种', 'Switch display currency')}
+              className={`shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-semibold ${isDark ? 'border-slate-800 bg-slate-900 hover:bg-slate-800' : 'border-slate-200 bg-white hover:bg-slate-100'}`}
             >
               {currency === 'CNY' ? '¥' : '$'}
             </button>
 
             <button
               type="button"
+              data-lang-toggle="true"
+              onClick={toggleLang}
+              title={lang === 'en' ? '切换到简体中文' : 'Switch to English'}
+              aria-label={lang === 'en' ? '切换到简体中文' : 'Switch to English'}
+              className={`shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${isDark ? 'border-slate-800 bg-slate-900 hover:bg-slate-800' : 'border-slate-200 bg-white hover:bg-slate-100'}`}
+            >
+              {lang === 'en' ? '中' : 'EN'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsDark((d) => !d)}
-              className={`rounded-lg border p-1.5 ${isDark ? 'border-slate-800 bg-slate-900 hover:bg-slate-800' : 'border-slate-200 bg-white hover:bg-slate-100'}`}
-              title="切换深色/浅色主题"
+              className={`shrink-0 rounded-lg border p-1.5 ${isDark ? 'border-slate-800 bg-slate-900 hover:bg-slate-800' : 'border-slate-200 bg-white hover:bg-slate-100'}`}
+              title={tr('切换深色/浅色主题', 'Toggle dark/light theme')}
+              aria-label={tr('切换深色/浅色主题', 'Toggle dark/light theme')}
             >
               {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
@@ -803,27 +868,27 @@ export default function App() {
           <div className="mx-auto my-16 max-w-sm rounded-2xl border border-slate-800 bg-slate-900/90 p-6 shadow-2xl">
             <div className="flex items-center gap-2.5 text-sm font-bold text-slate-100">
               <KeyRound className="h-4 w-4 text-indigo-400" />
-              <span>需要访问口令</span>
+              <span>{tr('需要访问口令', 'Access Token Required')}</span>
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              当前看板已启用口令保护，请输入访问口令后继续。
+              {tr('当前看板已启用口令保护，请输入访问口令后继续。', 'This dashboard is token-protected. Enter your access token to continue.')}
             </p>
             <form onSubmit={handleLoginSubmit} className="mt-4 space-y-3">
               <input
                 type="password"
                 value={authTokenInput}
                 onChange={(e) => setAuthTokenInput(e.target.value)}
-                placeholder="请输入访问口令"
+                placeholder={tr('请输入访问口令', 'Enter access token')}
                 autoFocus
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
               />
-              {authError && <div className="text-xs text-rose-400">{authError}</div>}
+              {authError && <div className="text-xs text-rose-400">{displayAuthError(authError)}</div>}
               <button
                 type="submit"
                 disabled={authBusy}
                 className="w-full rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
               >
-                {authBusy ? '验证中...' : '解锁看板'}
+                {authBusy ? tr('验证中...', 'Verifying...') : tr('解锁看板', 'Unlock Dashboard')}
               </button>
             </form>
           </div>
@@ -833,21 +898,29 @@ export default function App() {
           <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
             <span>
               {overview
-                ? `刷新失败（当前展示上次已同步的数据 ${overview.range.start_date} ~ ${overview.range.end_date}）：${err}`
-                : err}
+                ? tr('刷新失败（当前展示上次已同步的数据 {start} ~ {end}）：{msg}', 'Refresh failed (showing last synced data {start} ~ {end}): {msg}', {
+                    start: overview.range.start_date,
+                    end: overview.range.end_date,
+                    msg: displayErr(err),
+                  })
+                : displayErr(err)}
             </span>
             <button
               type="button"
               onClick={bumpAllVisible}
               className="shrink-0 rounded bg-rose-500/20 px-2.5 py-1 font-medium text-rose-200 hover:bg-rose-500/30"
             >
-              重试
+              {tr('重试', 'Retry')}
             </button>
           </div>
         )}
-        {backfillMsg && (
+        {backfillNotice && (
           <div className="mb-4 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-4 py-2.5 text-xs text-indigo-300">
-            {backfillMsg}
+            {backfillNotice.kind === 'running'
+              ? tr('正在后台导入更早历史日志...', 'Importing older historical logs in the background...')
+              : tr('历史记录补全完成（新增 {count} 条记录）', 'History backfill complete ({count} new events)', {
+                  count: backfillNotice.added ?? 0,
+                })}
           </div>
         )}
 
@@ -877,7 +950,7 @@ export default function App() {
               onOpenCostBreakdown={(t = 'api') => setCostModalState({ open: true, tab: t })}
             />
           ) : (
-            <div className="py-24 text-center text-sm text-slate-400">正在加载实时用量数据...</div>
+            <div className="py-24 text-center text-sm text-slate-400">{tr('正在加载实时用量数据...', 'Loading live usage data...')}</div>
           ))}
 
         <Suspense fallback={<ViewFallback />}>
@@ -988,10 +1061,11 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between text-xs font-semibold">
-              <span>更多页面与日期范围</span>
+              <span>{tr('更多页面与日期范围', 'More Views & Date Range')}</span>
               <button
                 type="button"
                 onClick={() => setShowMobileMore(false)}
+                aria-label={tr('关闭', 'Close')}
                 className="rounded p-1 text-slate-400 hover:bg-slate-800/50"
               >
                 <X className="h-4 w-4" />
@@ -1022,10 +1096,11 @@ export default function App() {
                 ))}
             </div>
             <div className="mt-3 border-t border-slate-800/60 pt-3">
-              <div className="mb-1.5 text-[11px] text-slate-400">自定义日期区间</div>
+              <div className="mb-1.5 text-[11px] text-slate-400">{tr('自定义日期区间', 'Custom Date Range')}</div>
               <div className="flex items-center gap-2 text-xs">
                 <input
                   type="date"
+                  aria-label={tr('开始日期', 'Start date')}
                   value={resolvedStart}
                   onChange={(e) => {
                     setPreset('custom');
@@ -1040,6 +1115,7 @@ export default function App() {
                 <span className="text-slate-500">~</span>
                 <input
                   type="date"
+                  aria-label={tr('结束日期', 'End date')}
                   value={resolvedEnd}
                   onChange={(e) => {
                     setPreset('custom');
@@ -1089,7 +1165,7 @@ export default function App() {
           }`}
         >
           <Menu className="h-4 w-4" />
-          <span>更多</span>
+          <span>{tr('更多', 'More')}</span>
         </button>
       </nav>
 

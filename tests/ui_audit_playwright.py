@@ -298,7 +298,8 @@ def run_auth_gate_audit(playwright, base_url: str, token: str, out_dir: Path) ->
     page_errors: list[str] = []
     page.on("pageerror", lambda exc: page_errors.append(str(exc)))
 
-    page.goto(base_url, wait_until="domcontentloaded")
+    zh_url = f"{base_url}{'&' if '?' in base_url else '?'}lang=zh"
+    page.goto(zh_url, wait_until="domcontentloaded")
     page.wait_for_selector("text=需要访问口令", timeout=10000)
     page.locator("input[placeholder='请输入访问口令']").fill("wrong-token")
     page.locator("button:has-text('解锁看板')").click()
@@ -340,7 +341,8 @@ def run_audit(base_url: str, out_dir: Path) -> None:
             )
 
             # 1. Overview
-            page.goto(base_url, wait_until="domcontentloaded")
+            zh_url = f"{base_url}{'&' if '?' in base_url else '?'}lang=zh"
+            page.goto(zh_url, wait_until="domcontentloaded")
             page.wait_for_selector("text=Agent Usage Hub", timeout=15000)
             page.wait_for_selector("canvas", timeout=15000)
             page.wait_for_timeout(900)

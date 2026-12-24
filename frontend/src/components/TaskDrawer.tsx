@@ -12,6 +12,8 @@ import {
   fmtTokens,
   provenanceStatusMeta,
 } from '../format';
+import { useI18n } from '../i18n';
+import { localizeDelegationNote, localizeProjectName } from '../i18n/backendText';
 import { TaskDetailResponse } from '../types';
 import { EChartBox } from './EChartBox';
 
@@ -32,6 +34,7 @@ export const TaskDrawer: React.FC<Props> = ({
   fx,
   isDark,
 }) => {
+  const { lang, tr } = useI18n();
   const [data, setData] = useState<TaskDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -108,6 +111,12 @@ export const TaskDrawer: React.FC<Props> = ({
     }
   };
 
+  const displayErr = (msg: string) => {
+    if (msg === '加载任务详情失败') return tr(msg, 'Failed to load task details');
+    if (msg === '加载更多轮次失败') return tr(msg, 'Failed to load more turns');
+    return msg;
+  };
+
   const contextOption = useMemo(() => {
     if (!data || !data.context_growth.length) return null;
     const pts = data.context_growth;
@@ -116,9 +125,9 @@ export const TaskDrawer: React.FC<Props> = ({
       .filter((p) => p.is_compaction)
       .map((p) => ({
         xAxis: `#${p.step}`,
-        name: '压缩/检查点',
+        name: tr('压缩/检查点', 'Compaction / Checkpoint'),
         lineStyle: { color: '#f43f5e', type: 'dashed' as const, width: 1.5 },
-        label: { formatter: '压缩', color: '#fb7185', fontSize: 10 },
+        label: { formatter: tr('压缩', 'Compact'), color: '#fb7185', fontSize: 10 },
       }));
 
     return {
@@ -150,7 +159,7 @@ export const TaskDrawer: React.FC<Props> = ({
       },
       series: [
         {
-          name: '缓存读取',
+          name: tr('缓存读取', 'Cache Read'),
           type: 'line' as const,
           stack: 'ctx',
           smooth: 0.2,
@@ -161,7 +170,7 @@ export const TaskDrawer: React.FC<Props> = ({
           markLine: markLines.length ? { symbol: 'none', data: markLines } : undefined,
         },
         {
-          name: '新增输入',
+          name: tr('新增输入', 'Uncached Input'),
           type: 'line' as const,
           stack: 'ctx',
           smooth: 0.2,
@@ -171,7 +180,7 @@ export const TaskDrawer: React.FC<Props> = ({
           data: pts.map((p) => p.input_uncached),
         },
         {
-          name: '输出 Token',
+          name: tr('输出 Token', 'Output Tokens'),
           type: 'bar' as const,
           barMaxWidth: 8,
           itemStyle: { color: '#06b6d4' },
@@ -179,7 +188,7 @@ export const TaskDrawer: React.FC<Props> = ({
         },
       ],
     };
-  }, [data, isDark]);
+  }, [data, isDark, lang, tr]);
 
   if (!taskId) return null;
 
@@ -200,7 +209,7 @@ export const TaskDrawer: React.FC<Props> = ({
               </span>
               {data?.task.sub_agent_name && (
                 <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-medium text-amber-400">
-                  角色: {data.task.sub_agent_name}
+                  {tr('角色: {name}', 'Role: {name}', { name: data.task.sub_agent_name })}
                 </span>
               )}
               {data && (
@@ -214,25 +223,35 @@ export const TaskDrawer: React.FC<Props> = ({
                   }`}
                 >
                   {data.task.status === 'running'
-                    ? '运行中'
+                    ? tr('运行中', 'Running')
                     : data.task.status === 'completed'
-                    ? '已完成'
+                    ? tr('已完成', 'Completed')
                     : data.task.status === 'idle'
-                    ? '空闲'
+                    ? tr('空闲', 'Idle')
                     : data.task.status === 'error'
-                    ? '异常'
+                    ? tr('异常', 'Error')
                     : data.task.status}
                 </span>
               )}
               {data?.task.project_name && (
-                <span className="text-xs text-slate-400">项目: {data.task.project_name}</span>
+                <span className="text-xs text-slate-400">
+                  {tr('项目: {name}', 'Project: {name}', {
+                    name: localizeProjectName(data.task.project_name, lang),
+                  })}
+                </span>
               )}
               {data?.task.delegation && (
                 <span
                   className="rounded bg-cyan-500/15 px-2 py-0.5 text-[11px] font-medium text-cyan-300"
-                  title={data.task.delegation.billing_note}
+                  title={localizeDelegationNote(
+                    data.task.delegation.billing_note,
+                    data.task.delegation.from_label,
+                    lang
+                  )}
                 >
-                  来自 {data.task.delegation.from_label}（本端计费）
+                  {tr('来自 {src}（本端计费）', 'From {src} (billed here)', {
+                    src: data.task.delegation.from_label,
+                  })}
                 </span>
               )}
             </div>
@@ -241,12 +260,15 @@ export const TaskDrawer: React.FC<Props> = ({
             </h2>
             {data && (
               <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-400 tabular-nums">
-                <span>开始 {fmtDateTime(data.task.started_at)}</span>
-                <span>最近活跃 {fmtDateTime(data.task.last_active_at)}</span>
-                <span>压缩 {data.task.compaction_count} 次</span>
+                <span>{tr('开始 {ts}', 'Started {ts}', { ts: fmtDateTime(data.task.started_at) })}</span>
+                <span>{tr('最近活跃 {ts}', 'Last active {ts}', { ts: fmtDateTime(data.task.last_active_at) })}</span>
+                <span>{tr('压缩 {n} 次', '{n} compactions', { n: data.task.compaction_count })}</span>
                 {typeof data.totals.active_duration_ms === 'number' && data.totals.active_duration_ms > 0 && (
-                  <span className="text-emerald-400" title="按 3 分钟闲置切分计算的真实活跃专注时长">
-                    专注 {fmtActiveDuration(data.totals.active_duration_ms)}
+                  <span
+                    className="text-emerald-400"
+                    title={tr('按 3 分钟闲置切分计算的真实活跃专注时长', 'Active focus time split by 3-minute idle gaps')}
+                  >
+                    {tr('专注 {dur}', 'Focus {dur}', { dur: fmtActiveDuration(data.totals.active_duration_ms) })}
                     {typeof data.totals.focus_ratio_pct === 'number' ? ` (${data.totals.focus_ratio_pct.toFixed(0)}%)` : ''}
                   </span>
                 )}
@@ -258,7 +280,9 @@ export const TaskDrawer: React.FC<Props> = ({
                     <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${pm.cls}`}>
                       {pm.label}
                       {(data.totals.cost_provenance?.fallback_share_pct ?? 0) > 0
-                        ? ` · 占 ${data.totals.cost_provenance!.fallback_share_pct.toFixed(1)}%`
+                        ? tr(' · 占 {pct}%', ' · {pct}%', {
+                            pct: data.totals.cost_provenance!.fallback_share_pct.toFixed(1),
+                          })
                         : ''}
                     </span>
                   ) : null;
@@ -271,7 +295,7 @@ export const TaskDrawer: React.FC<Props> = ({
                       onChange={(e) => setIncludeChildren(e.target.checked)}
                       className="rounded border-slate-600"
                     />
-                    合并 {data.children.length} 个子任务消耗
+                    {tr('合并 {n} 个子任务消耗', 'Include {n} child task(s)', { n: data.children.length })}
                   </label>
                 )}
               </div>
@@ -280,6 +304,8 @@ export const TaskDrawer: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label={tr('关闭', 'Close')}
+            title={tr('关闭 (ESC)', 'Close (Esc)')}
             className={`rounded-lg p-1.5 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-200'}`}
           >
             <X className="h-5 w-5" />
@@ -288,15 +314,23 @@ export const TaskDrawer: React.FC<Props> = ({
 
         {/* Scrollable Content */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
-          {loading || !data ? (
-            <div className="py-20 text-center text-sm text-slate-400">加载任务明细中...</div>
+          {!loading && err && !data ? (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+              {displayErr(err)}
+            </div>
+          ) : loading || !data ? (
+            <div className="py-20 text-center text-sm text-slate-400">{tr('加载任务明细中...', 'Loading task details...')}</div>
           ) : (
             <>
               {data.cache_miss_warning && (
                 <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-300">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
                   <span>
-                    检测到连续 {data.max_zero_cache_streak} 轮大上下文（≥20K）未能复用缓存，可能因系统提示词或工具列表变动导致。
+                    {tr(
+                      '检测到连续 {n} 轮大上下文（≥20K）未能复用缓存，可能因系统提示词或工具列表变动导致。',
+                      '{n} consecutive large-context turns (≥20K) missed the prompt cache, likely due to system prompt or tool-list changes.',
+                      { n: data.max_zero_cache_streak }
+                    )}
                   </span>
                 </div>
               )}
@@ -304,11 +338,11 @@ export const TaskDrawer: React.FC<Props> = ({
               {/* 5-bucket summary strip */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
                 {[
-                  ['总消耗 Token', fmtTokens(data.totals.total_tokens), fmtExact(data.totals.total_tokens), 'text-indigo-400'],
-                  ['新增输入', fmtTokens(data.totals.input_uncached), `写缓存 ${fmtTokens(data.totals.cache_write)}`, 'text-indigo-300'],
-                  ['缓存读取', fmtTokens(data.totals.cache_read), `命中率 ${data.totals.cache_hit_rate}%`, 'text-emerald-400'],
-                  ['输出 / 思考', fmtTokens(data.totals.output_total), `推理 ${fmtTokens(data.totals.reasoning_tokens)}`, 'text-cyan-400'],
-                  ['等效费用', fmtCost(data.totals.cost_usd, currency, fx), `缓存节省 ${fmtCost(data.totals.cache_savings_usd, currency, fx)}`, 'text-amber-400'],
+                  [tr('总消耗 Token', 'Total Tokens'), fmtTokens(data.totals.total_tokens), fmtExact(data.totals.total_tokens), 'text-indigo-400'],
+                  [tr('新增输入', 'Uncached Input'), fmtTokens(data.totals.input_uncached), tr('写缓存 {tok}', 'Cache write {tok}', { tok: fmtTokens(data.totals.cache_write) }), 'text-indigo-300'],
+                  [tr('缓存读取', 'Cache Read'), fmtTokens(data.totals.cache_read), tr('命中率 {rate}%', 'Hit rate {rate}%', { rate: data.totals.cache_hit_rate }), 'text-emerald-400'],
+                  [tr('输出 / 思考', 'Output / Think'), fmtTokens(data.totals.output_total), tr('推理 {tok}', 'Reasoning {tok}', { tok: fmtTokens(data.totals.reasoning_tokens) }), 'text-cyan-400'],
+                  [tr('等效费用', 'Equiv. Cost'), fmtCost(data.totals.cost_usd, currency, fx), tr('缓存节省 {cost}', 'Saved {cost}', { cost: fmtCost(data.totals.cache_savings_usd, currency, fx) }), 'text-amber-400'],
                 ].map(([label, main, sub, cls]) => (
                   <div key={label} className={`rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
                     <div className="text-[11px] text-slate-400">{label}</div>
@@ -323,25 +357,28 @@ export const TaskDrawer: React.FC<Props> = ({
                 <div className="mb-3 flex items-center justify-between">
                   <div className="flex items-center gap-2 text-sm font-semibold">
                     <Cpu className="h-4 w-4 text-indigo-400" />
-                    <span>模型消耗拆解（共调用 {data.model_breakdown.length} 个模型）</span>
+                    <span>{tr('模型消耗拆解（共调用 {n} 个模型）', 'Model Breakdown ({n} model(s))', { n: data.model_breakdown.length })}</span>
                   </div>
                   <span className="text-xs text-slate-400 tabular-nums">
-                    任务合计：{fmtTokens(data.totals.total_tokens)} · {data.totals.requests} 次请求
+                    {tr('任务合计：{tok} · {n} 次请求', 'Task total: {tok} · {n} req', {
+                      tok: fmtTokens(data.totals.total_tokens),
+                      n: data.totals.requests,
+                    })}
                   </span>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs tabular-nums">
                     <thead className={`border-b ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
                       <tr>
-                        <th className="py-2 pr-3">模型</th>
-                        <th className="py-2 px-2 text-right">占比</th>
-                        <th className="py-2 px-2 text-right">请求数</th>
-                        <th className="py-2 px-2 text-right">新输入</th>
-                        <th className="py-2 px-2 text-right">缓存读</th>
-                        <th className="py-2 px-2 text-right">输出(思考)</th>
-                        <th className="py-2 px-2 text-right">合计 Token</th>
-                        <th className="py-2 px-2 text-right">命中率</th>
-                        <th className="py-2 pl-2 text-right">费用</th>
+                        <th className="py-2 pr-3">{tr('模型', 'Model')}</th>
+                        <th className="py-2 px-2 text-right">{tr('占比', 'Share')}</th>
+                        <th className="py-2 px-2 text-right">{tr('请求数', 'Req')}</th>
+                        <th className="py-2 px-2 text-right">{tr('新输入', 'New In')}</th>
+                        <th className="py-2 px-2 text-right">{tr('缓存读', 'Cache Rd')}</th>
+                        <th className="py-2 px-2 text-right">{tr('输出(思考)', 'Out (Think)')}</th>
+                        <th className="py-2 px-2 text-right">{tr('合计 Token', 'Total Tokens')}</th>
+                        <th className="py-2 px-2 text-right">{tr('命中率', 'Hit Rate')}</th>
+                        <th className="py-2 pl-2 text-right">{tr('费用', 'Cost')}</th>
                       </tr>
                     </thead>
                     <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
@@ -375,7 +412,7 @@ export const TaskDrawer: React.FC<Props> = ({
                         </tr>
                       ))}
                       <tr className={`font-semibold ${isDark ? 'bg-slate-800/40' : 'bg-slate-50'}`}>
-                        <td className="py-2 pr-3">任务总计</td>
+                        <td className="py-2 pr-3">{tr('任务总计', 'Total')}</td>
                         <td className="py-2 px-2 text-right">100%</td>
                         <td className="py-2 px-2 text-right">{data.totals.requests}</td>
                         <td className="py-2 px-2 text-right">{fmtTokens(data.totals.input_uncached)}</td>
@@ -396,9 +433,11 @@ export const TaskDrawer: React.FC<Props> = ({
                   <div className="mb-2 flex items-center justify-between">
                     <div className="flex items-center gap-2 text-sm font-semibold">
                       <Layers className="h-4 w-4 text-emerald-400" />
-                      <span>逐轮上下文变化</span>
+                      <span>{tr('逐轮上下文变化', 'Context Growth per Turn')}</span>
                     </div>
-                    <span className="text-xs text-slate-400">红色虚线标示上下文压缩节点</span>
+                    <span className="text-xs text-slate-400">
+                      {tr('红色虚线标示上下文压缩节点', 'Dashed red lines mark compaction points')}
+                    </span>
                   </div>
                   <EChartBox option={contextOption} height={220} />
                 </div>
@@ -409,10 +448,12 @@ export const TaskDrawer: React.FC<Props> = ({
                 <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
                   <div className="mb-2.5 flex items-center gap-2 text-sm font-semibold">
                     <Wrench className="h-4 w-4 text-cyan-400" />
-                    <span>工具调用频次（共 {data.totals.tool_calls} 次）</span>
+                    <span>{tr('工具调用频次（共 {n} 次）', 'Tool Calls ({n} total)', { n: data.totals.tool_calls })}</span>
                   </div>
                   {data.top_tools.length === 0 ? (
-                    <div className="text-xs text-slate-500">本任务无显式工具调用记录</div>
+                    <div className="text-xs text-slate-500">
+                      {tr('本任务无显式工具调用记录', 'No explicit tool calls recorded for this task.')}
+                    </div>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {data.top_tools.map((t) => (
@@ -433,7 +474,7 @@ export const TaskDrawer: React.FC<Props> = ({
                 <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
                   <div className="mb-2.5 flex items-center gap-2 text-sm font-semibold">
                     <GitBranch className="h-4 w-4 text-violet-400" />
-                    <span>消耗构成与子任务</span>
+                    <span>{tr('消耗构成与子任务', 'Breakdown & Child Tasks')}</span>
                   </div>
                   <div className="mb-2 flex flex-wrap gap-2 text-xs">
                     {Object.entries(data.overhead_breakdown).map(([cat, tok]) => (
@@ -463,7 +504,7 @@ export const TaskDrawer: React.FC<Props> = ({
                             {c.title}
                           </span>
                           <span className="ml-2 shrink-0 tabular-nums text-slate-400">
-                            {fmtTokens(c.total_tokens)} · {c.requests}轮
+                            {fmtTokens(c.total_tokens)} · {tr('{n}轮', '{n}t', { n: c.requests })}
                           </span>
                         </button>
                       ))}
@@ -475,9 +516,11 @@ export const TaskDrawer: React.FC<Props> = ({
               {/* Section D: Per-Turn Request Log */}
               <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
                 <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-sm font-semibold">逐轮调用明细（共 {data.turns.length} 条）</h3>
+                  <h3 className="text-sm font-semibold">
+                    {tr('逐轮调用明细（共 {n} 条）', 'Turn-by-Turn Calls ({n} shown)', { n: data.turns.length })}
+                  </h3>
                   <span className="text-xs text-slate-400 tabular-nums">
-                    累计模型耗时 {fmtDuration(data.totals.total_llm_duration_ms)}
+                    {tr('累计模型耗时 {dur}', 'Total LLM time {dur}', { dur: fmtDuration(data.totals.total_llm_duration_ms) })}
                   </span>
                 </div>
                 <div className="max-h-96 overflow-auto">
@@ -485,15 +528,15 @@ export const TaskDrawer: React.FC<Props> = ({
                     <thead className={`sticky top-0 border-b ${isDark ? 'border-slate-800 bg-slate-900 text-slate-400' : 'border-slate-200 bg-white text-slate-500'}`}>
                       <tr>
                         <th className="py-2 pr-2">#</th>
-                        <th className="py-2 px-2">时间</th>
-                        <th className="py-2 px-2">模型 / 档位</th>
-                        <th className="py-2 px-2">类别</th>
-                        <th className="py-2 px-2 text-right">新输入</th>
-                        <th className="py-2 px-2 text-right">缓存读</th>
-                        <th className="py-2 px-2 text-right">输出</th>
-                        <th className="py-2 px-2 text-right">缓存命中率</th>
-                        <th className="py-2 px-2 text-right">耗时 / 生成速度</th>
-                        <th className="py-2 pl-2">工具 / 状态</th>
+                        <th className="py-2 px-2">{tr('时间', 'Time')}</th>
+                        <th className="py-2 px-2">{tr('模型 / 档位', 'Model / Effort')}</th>
+                        <th className="py-2 px-2">{tr('类别', 'Type')}</th>
+                        <th className="py-2 px-2 text-right">{tr('新输入', 'New In')}</th>
+                        <th className="py-2 px-2 text-right">{tr('缓存读', 'Cache Rd')}</th>
+                        <th className="py-2 px-2 text-right">{tr('输出', 'Output')}</th>
+                        <th className="py-2 px-2 text-right">{tr('缓存命中率', 'Cache Hit')}</th>
+                        <th className="py-2 px-2 text-right">{tr('耗时 / 生成速度', 'Latency / Speed')}</th>
+                        <th className="py-2 pl-2">{tr('工具 / 状态', 'Tools / Status')}</th>
                       </tr>
                     </thead>
                     <tbody className={`divide-y ${isDark ? 'divide-slate-800/60' : 'divide-slate-100'}`}>
@@ -514,7 +557,10 @@ export const TaskDrawer: React.FC<Props> = ({
                           <td className="py-1.5 px-2 text-right text-emerald-400">{fmtTokens(t.cache_read)}</td>
                           <td className="py-1.5 px-2 text-right text-cyan-400">{fmtTokens(t.output_total)}</td>
                           <td className="py-1.5 px-2 text-right">{t.cache_hit_rate}%</td>
-                          <td className="py-1.5 px-2 text-right whitespace-nowrap" title={t.duration_quality === 'estimated' ? '估算耗时' : undefined}>
+                          <td
+                            className="py-1.5 px-2 text-right whitespace-nowrap"
+                            title={t.duration_quality === 'estimated' ? tr('估算耗时', 'Estimated duration') : undefined}
+                          >
                             <span>{t.duration_quality === 'estimated' && t.duration_ms ? '~' : ''}{fmtDuration(t.duration_ms)}</span>
                             {t.decode_tps ? <span className="ml-1 text-[10px] text-slate-500">{t.decode_tps} tok/s</span> : null}
                           </td>
@@ -522,11 +568,11 @@ export const TaskDrawer: React.FC<Props> = ({
                             {t.tool_names.length > 0
                               ? t.tool_names.slice(0, 3).join(', ')
                               : t.status === 'error'
-                              ? '报错'
+                              ? tr('报错', 'Error')
                               : t.status === 'aborted'
-                              ? '已中断'
+                              ? tr('已中断', 'Aborted')
                               : t.stop_reason === 'stop' || t.stop_reason === 'end_turn' || t.status === 'ok'
-                              ? '正常完成'
+                              ? tr('正常完成', 'OK')
                               : t.stop_reason || t.status}
                           </td>
                         </tr>
@@ -536,7 +582,7 @@ export const TaskDrawer: React.FC<Props> = ({
                 </div>
                 {err && (
                   <div className="mt-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300">
-                    {err}
+                    {displayErr(err)}
                   </div>
                 )}
                 {(data.turns_has_more || (data.turns_total ?? data.turns.length) > data.turns.length) && (
@@ -548,8 +594,11 @@ export const TaskDrawer: React.FC<Props> = ({
                       className={`rounded-lg px-3 py-1.5 ${isDark ? 'bg-slate-800 text-slate-200 hover:bg-slate-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}
                     >
                       {loadingMore
-                        ? '加载中...'
-                        : `加载更多（已显示 ${data.turns.length} / ${data.turns_total ?? data.turns.length}）`}
+                        ? tr('加载中...', 'Loading...')
+                        : tr('加载更多（已显示 {shown} / {total}）', 'Load more ({shown} / {total} shown)', {
+                            shown: data.turns.length,
+                            total: data.turns_total ?? data.turns.length,
+                          })}
                     </button>
                     <button
                       type="button"
@@ -557,7 +606,7 @@ export const TaskDrawer: React.FC<Props> = ({
                       onClick={() => void loadMoreTurns(1500)}
                       className="rounded-lg bg-indigo-600/20 px-3 py-1.5 text-indigo-300 hover:bg-indigo-600/30"
                     >
-                      加载剩余全部
+                      {tr('加载剩余全部', 'Load all remaining')}
                     </button>
                   </div>
                 )}

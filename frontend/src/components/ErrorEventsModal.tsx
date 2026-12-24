@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, ExternalLink, X } from 'lucide-react';
 import { apiGet } from '../api';
 import { agentLabel, categoryLabel, fmtCost, fmtDateTime, fmtDuration, fmtTokens } from '../format';
+import { useI18n } from '../i18n';
 import { ErrorEventsResponse } from '../types';
 
 interface Props {
@@ -25,6 +26,7 @@ export const ErrorEventsModal: React.FC<Props> = ({
   onClose,
   onSelectTask,
 }) => {
+  const { tr } = useI18n();
   const [data, setData] = useState<ErrorEventsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [agentFilter, setAgentFilter] = useState('all');
@@ -63,6 +65,9 @@ export const ErrorEventsModal: React.FC<Props> = ({
 
   if (!open) return null;
 
+  const statusLabel = (s: string) =>
+    s === 'aborted' ? tr('已中断', 'Aborted') : s === 'error' ? tr('报错', 'Error') : s;
+
   const selCls = `rounded-lg border px-2 py-1 text-xs ${
     isDark ? 'border-slate-700 bg-slate-950 text-slate-200' : 'border-slate-300 bg-white text-slate-800'
   }`;
@@ -84,42 +89,56 @@ export const ErrorEventsModal: React.FC<Props> = ({
             <AlertCircle className="h-5 w-5 text-rose-400" />
             <div>
               <h3 className="text-sm font-bold">
-                异常与中断请求明细
+                {tr('异常与中断请求明细', 'Errors & Aborted Requests')}
                 {data && (
                   <span className="ml-2 rounded bg-rose-500/20 px-1.5 py-0.5 text-xs font-semibold text-rose-400 tabular-nums">
-                    共 {data.total_errors.toLocaleString()} 条
+                    {tr('共 {n} 条', '{n} total', { n: data.total_errors.toLocaleString() })}
                   </span>
                 )}
               </h3>
               <p className="text-[11px] text-slate-400">
                 {data ? `${data.range.start_date} ~ ${data.range.end_date}` : `${startDate} ~ ${endDate}`}
                 {data && data.total_wasted_tokens > 0
-                  ? ` · 已产生 Token ${fmtTokens(data.total_wasted_tokens)} (${fmtCost(data.total_cost_usd, currency, fx)})`
+                  ? tr(' · 已产生 Token {tok} ({cost})', ' · {tok} tokens ({cost})', {
+                      tok: fmtTokens(data.total_wasted_tokens),
+                      cost: fmtCost(data.total_cost_usd, currency, fx),
+                    })
                   : ''}
-                {' · 点击任意一行查看对应任务详情'}
+                {tr(' · 点击任意一行查看对应任务详情', ' · Click any row to inspect the task')}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <select value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)} className={selCls}>
-              <option value="all">全部助手</option>
+            <select
+              value={agentFilter}
+              onChange={(e) => setAgentFilter(e.target.value)}
+              aria-label={tr('筛选助手', 'Filter by agent')}
+              className={selCls}
+            >
+              <option value="all">{tr('全部助手', 'All Agents')}</option>
               <option value="antigravity">Antigravity</option>
               <option value="hanako">Hanako</option>
               <option value="codex">Codex</option>
               <option value="kimi">Kimi</option>
               <option value="claude">Claude Code</option>
             </select>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={selCls}>
-              <option value="all">全部状态</option>
-              <option value="error">仅报错</option>
-              <option value="aborted">仅已中断</option>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label={tr('筛选状态', 'Filter by status')}
+              className={selCls}
+            >
+              <option value="all">{tr('全部状态', 'All Statuses')}</option>
+              <option value="error">{tr('仅报错', 'Errors Only')}</option>
+              <option value="aborted">{tr('仅已中断', 'Aborted Only')}</option>
             </select>
             <button
               type="button"
               onClick={onClose}
               className={`rounded-lg p-1.5 transition ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}
-              title="关闭 (ESC)"
+              title={tr('关闭 (ESC)', 'Close (Esc)')}
+              aria-label={tr('关闭', 'Close')}
             >
               <X className="h-4 w-4" />
             </button>
@@ -129,14 +148,20 @@ export const ErrorEventsModal: React.FC<Props> = ({
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto p-5">
           {loading && !data ? (
-            <div className="py-16 text-center text-xs text-slate-400">正在加载异常详情...</div>
+            <div className="py-16 text-center text-xs text-slate-400">{tr('正在加载异常详情...', 'Loading error events...')}</div>
           ) : !data || data.total_errors === 0 ? (
-            <div className="py-16 text-center text-sm text-emerald-400">所选时段及筛选条件下无异常请求记录</div>
+            <div className="py-16 text-center text-sm text-emerald-400">
+              {tr('所选时段及筛选条件下无异常请求记录', 'No error or aborted requests for the selected range and filters.')}
+            </div>
           ) : (
             <>
               {/* Root-Cause Clusters */}
               <div>
-                <div className="mb-2 text-xs font-semibold text-slate-400">按错误原因汇总（前 {data.summary_groups.length} 项）</div>
+                <div className="mb-2 text-xs font-semibold text-slate-400">
+                  {tr('按错误原因汇总（前 {n} 项）', 'Grouped by Root Cause (Top {n})', {
+                    n: data.summary_groups.length,
+                  })}
+                </div>
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                   {data.summary_groups.map((g, idx) => (
                     <div
@@ -152,7 +177,7 @@ export const ErrorEventsModal: React.FC<Props> = ({
                           </span>
                           <span className="font-mono text-[11px] text-indigo-300">{g.model}</span>
                           <span className={`rounded px-1.5 py-0.5 text-[10px] ${g.status === 'aborted' ? 'bg-amber-500/20 text-amber-300' : 'bg-rose-500/20 text-rose-400'}`}>
-                            {g.status === 'aborted' ? '已中断' : g.status === 'error' ? '报错' : g.status}
+                            {statusLabel(g.status)}
                           </span>
                         </div>
                         <span className="shrink-0 font-bold text-rose-400 tabular-nums">× {g.count.toLocaleString()}</span>
@@ -164,9 +189,14 @@ export const ErrorEventsModal: React.FC<Props> = ({
                         {g.reason}
                       </div>
                       <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500 tabular-nums">
-                        <span>最近 {fmtDateTime(g.latest_at)}</span>
+                        <span>{tr('最近 {ts}', 'Last {ts}', { ts: fmtDateTime(g.latest_at) })}</span>
                         <span>
-                          {g.wasted_tokens > 0 ? `耗 ${fmtTokens(g.wasted_tokens)} · ${fmtCost(g.cost_usd, currency, fx)}` : '未扣费 (0 Token)'}
+                          {g.wasted_tokens > 0
+                            ? tr('耗 {tok} · {cost}', '{tok} · {cost}', {
+                                tok: fmtTokens(g.wasted_tokens),
+                                cost: fmtCost(g.cost_usd, currency, fx),
+                              })
+                            : tr('未扣费 (0 Token)', 'Unbilled (0 tokens)')}
                         </span>
                       </div>
                     </div>
@@ -177,19 +207,21 @@ export const ErrorEventsModal: React.FC<Props> = ({
               {/* Event List */}
               <div>
                 <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
-                  <span className="font-semibold">逐条异常请求（最新 {data.events.length} 条）</span>
-                  {loading && <span>刷新中...</span>}
+                  <span className="font-semibold">
+                    {tr('逐条异常请求（最新 {n} 条）', 'Error Event Log (Latest {n})', { n: data.events.length })}
+                  </span>
+                  {loading && <span>{tr('刷新中...', 'Refreshing...')}</span>}
                 </div>
                 <div className={`overflow-x-auto rounded-xl border ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                   <table className="w-full text-left text-xs tabular-nums">
                     <thead className={`border-b ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
                       <tr>
-                        <th className="py-2 pl-3 pr-2">时间</th>
-                        <th className="py-2 px-2">助手 / 任务</th>
-                        <th className="py-2 px-2">模型 / 类别</th>
-                        <th className="py-2 px-2">状态与原因</th>
-                        <th className="py-2 px-2 text-right">耗时</th>
-                        <th className="py-2 pl-2 pr-3 text-right">Token / 费用</th>
+                        <th className="py-2 pl-3 pr-2">{tr('时间', 'Time')}</th>
+                        <th className="py-2 px-2">{tr('助手 / 任务', 'Agent / Task')}</th>
+                        <th className="py-2 px-2">{tr('模型 / 类别', 'Model / Type')}</th>
+                        <th className="py-2 px-2">{tr('状态与原因', 'Status & Reason')}</th>
+                        <th className="py-2 px-2 text-right">{tr('耗时', 'Latency')}</th>
+                        <th className="py-2 pl-2 pr-3 text-right">{tr('Token / 费用', 'Tokens / Cost')}</th>
                       </tr>
                     </thead>
                     <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
@@ -223,10 +255,10 @@ export const ErrorEventsModal: React.FC<Props> = ({
                                 ev.status === 'aborted' ? 'bg-amber-500/20 text-amber-300' : 'bg-rose-500/20 text-rose-400'
                               }`}
                             >
-                              {ev.status === 'aborted' ? '已中断' : ev.status === 'error' ? '报错' : ev.status}
+                              {statusLabel(ev.status)}
                             </span>
                             <span className={`break-all font-mono text-[11px] ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
-                              {ev.error_message || ev.stop_reason || '未记录具体报错正文'}
+                              {ev.error_message || ev.stop_reason || tr('未记录具体报错正文', 'No error details recorded')}
                             </span>
                           </td>
                           <td className="py-2 px-2 text-right whitespace-nowrap text-slate-400">{fmtDuration(ev.duration_ms)}</td>

@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { apiGet, isAbortError } from '../api';
 import { agentLabel, fmtActiveDuration, fmtCost, fmtDateTime, fmtTokens, provenanceStatusMeta } from '../format';
+import { useI18n } from '../i18n';
+import { localizeBackendError, localizeDelegationNote, localizeProjectName } from '../i18n/backendText';
 import { TaskBundleSummary, TaskListItem } from '../types';
 import type { BundleModalTarget } from '../components/TaskBundleModal';
 
@@ -112,6 +114,7 @@ export const TasksView: React.FC<Props> = ({
   onSelectTask,
   onResetFilters,
 }) => {
+  const { lang, isEn, tr } = useI18n();
   const [agent, setAgent] = useState(initialAgent);
   const [subAgent, setSubAgent] = useState('all');
   const [triggerSource, setTriggerSource] = useState('all');
@@ -141,6 +144,7 @@ export const TasksView: React.FC<Props> = ({
   const [bundleModal, setBundleModal] = useState<BundleModalTarget | null>(null);
 
   const selectedIds = useMemo(() => new Set(Object.keys(selectedMap)), [selectedMap]);
+  const zeroCash = currency === 'CNY' ? '¥0' : '$0';
 
   useEffect(() => {
     try {
@@ -261,7 +265,7 @@ export const TasksView: React.FC<Props> = ({
         setErr('');
       })
       .catch((ex) => {
-        if (!isAbortError(ex)) setErr(ex?.message || '加载任务列表失败');
+        if (!isAbortError(ex)) setErr(ex?.message || 'load_failed');
       })
       .finally(() => {
         if (!ac.signal.aborted) setLoading(false);
@@ -361,8 +365,8 @@ export const TasksView: React.FC<Props> = ({
     if (ids.length === 0) return;
     const defaultName =
       search.trim() && selectedQuickStats.hiddenCount === 0
-        ? `专题：${search.trim()}`
-        : `已选 ${ids.length} 条任务合算`;
+        ? tr('专题：{kw}', 'Topic: {kw}', { kw: search.trim() })
+        : tr('已选 {n} 条任务合算', 'Bundle ({n} selected)', { n: ids.length });
     setBundleModal({
       name: defaultName,
       taskIds: ids,
@@ -376,7 +380,10 @@ export const TasksView: React.FC<Props> = ({
     if (!kw) return;
     const pickedIds = Array.from(selectedIds);
     setBundleModal({
-      name: pickedIds.length > 0 ? `专题：${kw} + 已选${pickedIds.length}项` : `专题：${kw}`,
+      name:
+        pickedIds.length > 0
+          ? tr('专题：{kw} + 已选{n}项', 'Topic: {kw} + {n} selected', { kw, n: pickedIds.length })
+          : tr('专题：{kw}', 'Topic: {kw}', { kw }),
       taskIds: pickedIds,
       keywordQuery: kw,
       startSaving,
@@ -387,32 +394,44 @@ export const TasksView: React.FC<Props> = ({
     isDark ? 'border-slate-700 bg-slate-900 text-slate-100' : 'border-slate-300 bg-white text-slate-800'
   }`;
 
+  const renderStatusText = (st: string) => {
+    if (st === 'completed') return tr('已完成', 'Completed');
+    if (st === 'idle') return tr('空闲', 'Idle');
+    if (st === 'error') return tr('异常', 'Error');
+    return st;
+  };
+
   return (
     <div className="space-y-4 pb-16">
       {/* Saved Task Bundles Strip */}
       <div className={`rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs">
-            <FolderArchive className="h-4 w-4 text-indigo-400" />
-            <span className="font-semibold">专题任务包（跨助手 / 跨天合并统计）</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <FolderArchive className="h-4 w-4 shrink-0 text-indigo-400" />
+            <span className="font-semibold">
+              {tr('专题任务包（跨助手 / 跨天合并统计）', 'Task Bundles (Cross-Agent / Cross-Day)')}
+            </span>
             <span className="text-[11px] text-slate-400">
-              下方勾选任意任务或输入关键词即可临时合算，也可保存为长期专题包
+              {tr(
+                '下方勾选任意任务或输入关键词即可临时合算，也可保存为长期专题包',
+                'Select tasks or enter keywords below for ad-hoc rollup, or save as a reusable bundle.'
+              )}
             </span>
           </div>
           <button
             type="button"
             onClick={() =>
               setBundleModal({
-                name: search.trim() ? `专题：${search.trim()}` : '',
+                name: search.trim() ? tr('专题：{kw}', 'Topic: {kw}', { kw: search.trim() }) : '',
                 taskIds: Array.from(selectedIds),
                 keywordQuery: search.trim(),
                 startSaving: true,
               })
             }
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
-            新建专题包
+            {tr('新建专题包', 'New Bundle')}
           </button>
         </div>
 
@@ -443,28 +462,34 @@ export const TasksView: React.FC<Props> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5 font-semibold">
                     <span>{b.name}</span>
-                    <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300 tabular-nums">
-                      {b.matched_tasks} 任务
+                    <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300 tabular-nums whitespace-nowrap">
+                      {isEn && b.matched_tasks === 1
+                        ? '1 task'
+                        : tr('{n} 任务', '{n} tasks', { n: b.matched_tasks })}
                     </span>
                     {(b.excluded_count ?? 0) > 0 && (
-                      <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300 tabular-nums">
-                        排 {b.excluded_count}
+                      <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300 tabular-nums whitespace-nowrap">
+                        {tr('排 {n}', 'Excl. {n}', { n: b.excluded_count ?? 0 })}
                       </span>
                     )}
                     {(b.sliced_count ?? 0) > 0 && (
-                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300 tabular-nums">
-                        切 {b.sliced_count}
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300 tabular-nums whitespace-nowrap">
+                        {tr('切 {n}', 'Slice {n}', { n: b.sliced_count ?? 0 })}
                       </span>
                     )}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-400 tabular-nums">
-                    <span className="font-semibold text-sky-400">等效 {fmtCost(b.total_equiv_usd, currency, fx)}</span>
+                    <span className="font-semibold text-sky-400">
+                      {tr('等效', 'Equiv.')} {fmtCost(b.total_equiv_usd, currency, fx)}
+                    </span>
                     <span>{fmtTokens(b.total_tokens)}</span>
                     {b.api_cash_usd > 0 && (
                       <span className="text-amber-400">API {fmtCost(b.api_cash_usd, currency, fx)}</span>
                     )}
                     {b.credit_covered_usd > 0 && (
-                      <span className="text-teal-300">赠金 {fmtCost(b.credit_covered_usd, currency, fx)}</span>
+                      <span className="text-teal-300">
+                        {tr('赠金', 'Credit')} {fmtCost(b.credit_covered_usd, currency, fx)}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -480,7 +505,10 @@ export const TasksView: React.FC<Props> = ({
           <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
           <input
             type="text"
-            placeholder="搜索任务标题、项目、路径或模型（支持空格多词，切换搜索保留已选）..."
+            placeholder={tr(
+              '搜索任务标题、项目、路径或模型（支持空格多词，切换搜索保留已选）...',
+              'Search title, project, path, or model (space-separated; keeps selection)...'
+            )}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className={`${inputCls} w-full pl-8 pr-7`}
@@ -492,8 +520,8 @@ export const TasksView: React.FC<Props> = ({
                 setSearch('');
                 setDebouncedSearch('');
               }}
-              aria-label="清空搜索词"
-              title="清空搜索词（保留已勾选任务）"
+              aria-label={tr('清空搜索词', 'Clear search')}
+              title={tr('清空搜索词（保留已勾选任务）', 'Clear search (keeps selected tasks)')}
               className="absolute right-2 top-1.5 rounded p-0.5 text-slate-400 hover:bg-slate-700/50 hover:text-slate-200"
             >
               <X className="h-3.5 w-3.5" />
@@ -505,18 +533,26 @@ export const TasksView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => openKeywordBundle(false)}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1.5 text-xs font-semibold text-indigo-300 ring-1 ring-indigo-500/40 transition hover:bg-indigo-500/30"
-            title="按当前搜索词跨所有日期和 Agent 打包核算（自动保留已勾选任务）"
+            className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1.5 text-xs font-semibold text-indigo-300 ring-1 ring-indigo-500/40 transition hover:bg-indigo-500/30 whitespace-nowrap"
+            title={tr(
+              '按当前搜索词跨所有日期和 Agent 打包核算（自动保留已勾选任务）',
+              'Roll up matching tasks across all dates & agents (keeps selected tasks)'
+            )}
           >
             <Sparkles className="h-3.5 w-3.5" />
             {selectedIds.size > 0
-              ? `合并已选(${selectedIds.size}) +「${search.trim().slice(0, 10)}」`
-              : `打包核算「${search.trim().slice(0, 14)}」全量`}
+              ? tr('合并已选({n}) +「{kw}」', 'Bundle ({n}) + "{kw}"', {
+                  n: selectedIds.size,
+                  kw: search.trim().slice(0, 10),
+                })
+              : tr('打包核算「{kw}」全量', 'Bundle "{kw}" (all)', {
+                  kw: search.trim().slice(0, 14),
+                })}
           </button>
         )}
 
         <select value={agent} onChange={(e) => setAgent(e.target.value)} className={inputCls}>
-          <option value="all">全部助手</option>
+          <option value="all">{tr('全部助手', 'All Agents')}</option>
           <option value="codex">Codex</option>
           <option value="antigravity">Antigravity</option>
           <option value="kimi">Kimi (Work+Code)</option>
@@ -526,7 +562,7 @@ export const TasksView: React.FC<Props> = ({
 
         {facets.sub_agents.length > 0 && (
           <select value={subAgent} onChange={(e) => setSubAgent(e.target.value)} className={inputCls}>
-            <option value="all">全部角色</option>
+            <option value="all">{tr('全部角色', 'All Roles')}</option>
             {facets.sub_agents.map((r) => (
               <option key={r} value={r}>
                 {r}
@@ -536,33 +572,38 @@ export const TasksView: React.FC<Props> = ({
         )}
 
         <select value={triggerSource} onChange={(e) => setTriggerSource(e.target.value)} className={inputCls}>
-          <option value="all">全部来源</option>
-          <option value="user">人工对话</option>
-          <option value="automation">后台巡检/定时</option>
-          <option value="subagent">子任务</option>
+          <option value="all">{tr('全部来源', 'All Sources')}</option>
+          <option value="user">{tr('人工对话', 'Manual Chat')}</option>
+          <option value="automation">{tr('后台巡检/定时', 'Automation / Cron')}</option>
+          <option value="subagent">{tr('子任务', 'Subagent')}</option>
         </select>
 
         <select value={status} onChange={(e) => setStatus(e.target.value)} className={inputCls}>
-          <option value="all">全部状态</option>
-          <option value="running">运行中</option>
-          <option value="completed">已完成</option>
-          <option value="idle">空闲</option>
+          <option value="all">{tr('全部状态', 'All Statuses')}</option>
+          <option value="running">{tr('运行中', 'Running')}</option>
+          <option value="completed">{tr('已完成', 'Completed')}</option>
+          <option value="idle">{tr('空闲', 'Idle')}</option>
         </select>
 
-        <select value={billingType} onChange={(e) => setBillingType(e.target.value)} className={inputCls} title="按订阅、赠金或按量 API 计费方式筛选">
-          <option value="all">全部计费方式</option>
-          <option value="api">含按量 API 实付</option>
-          <option value="credit">含订阅赠金抵扣</option>
-          <option value="subscription">含包月订阅（含赠金）</option>
-          <option value="mixed">仅混合计费</option>
+        <select
+          value={billingType}
+          onChange={(e) => setBillingType(e.target.value)}
+          className={inputCls}
+          title={tr('按订阅、赠金或按量 API 计费方式筛选', 'Filter by subscription, promo credit, or API billing')}
+        >
+          <option value="all">{tr('全部计费方式', 'All Billing')}</option>
+          <option value="api">{tr('含按量 API 实付', 'API Cash')}</option>
+          <option value="credit">{tr('含订阅赠金抵扣', 'Promo Credits')}</option>
+          <option value="subscription">{tr('含包月订阅（含赠金）', 'Subscription (incl. credit)')}</option>
+          <option value="mixed">{tr('仅混合计费', 'Mixed Only')}</option>
         </select>
 
         {facets.projects.length > 0 && (
           <select value={project} onChange={(e) => setProject(e.target.value)} className={`${inputCls} max-w-[170px]`}>
-            <option value="all">全部项目</option>
+            <option value="all">{tr('全部项目', 'All Projects')}</option>
             {facets.projects.map((p) => (
               <option key={p} value={p}>
-                {p}
+                {localizeProjectName(p, lang)}
               </option>
             ))}
           </select>
@@ -572,9 +613,9 @@ export const TasksView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setModel('all')}
-            className="rounded-lg bg-indigo-500/20 px-2.5 py-1.5 text-xs text-indigo-300 hover:bg-indigo-500/30"
+            className="rounded-lg bg-indigo-500/20 px-2.5 py-1.5 text-xs text-indigo-300 hover:bg-indigo-500/30 whitespace-nowrap"
           >
-            模型: {model} ×
+            {tr('模型', 'Model')}: {model} ×
           </button>
         )}
 
@@ -583,25 +624,29 @@ export const TasksView: React.FC<Props> = ({
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortField)}
             className={inputCls}
-            title="选择任务排序指标"
+            title={tr('选择任务排序指标', 'Sort tasks by metric')}
           >
-            <option value="last_active">排序：最近活跃</option>
-            <option value="total_tokens">排序：总 Token 消耗</option>
-            <option value="api_cost_usd">排序：API 实付费用</option>
-            <option value="cost_usd">排序：总费用 / 等效价值</option>
-            <option value="requests">排序：请求轮次</option>
-            <option value="input_uncached">排序：非缓存新输入</option>
-            <option value="output_total">排序：输出 Token</option>
-            <option value="cache_hit_rate">排序：缓存命中率</option>
+            <option value="last_active">{tr('排序：最近活跃', 'Sort: Last Active')}</option>
+            <option value="total_tokens">{tr('排序：总 Token 消耗', 'Sort: Total Tokens')}</option>
+            <option value="api_cost_usd">{tr('排序：API 实付费用', 'Sort: API Cash')}</option>
+            <option value="cost_usd">{tr('排序：总费用 / 等效价值', 'Sort: Total / Equiv.')}</option>
+            <option value="requests">{tr('排序：请求轮次', 'Sort: Requests')}</option>
+            <option value="input_uncached">{tr('排序：非缓存新输入', 'Sort: Uncached Input')}</option>
+            <option value="output_total">{tr('排序：输出 Token', 'Sort: Output Tokens')}</option>
+            <option value="cache_hit_rate">{tr('排序：缓存命中率', 'Sort: Cache Hit %')}</option>
           </select>
           <button
             type="button"
             onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
-            className={`${inputCls} inline-flex items-center gap-1 hover:border-indigo-500/60`}
-            title={sortDir === 'desc' ? '当前降序（从高到低），点击切换升序' : '当前升序（从低到高），点击切换降序'}
+            className={`${inputCls} inline-flex items-center gap-1 hover:border-indigo-500/60 whitespace-nowrap`}
+            title={
+              sortDir === 'desc'
+                ? tr('当前降序（从高到低），点击切换升序', 'Descending; click for ascending')
+                : tr('当前升序（从低到高），点击切换降序', 'Ascending; click for descending')
+            }
           >
             {sortDir === 'desc' ? <ArrowDown className="h-3.5 w-3.5 text-indigo-400" /> : <ArrowUp className="h-3.5 w-3.5 text-indigo-400" />}
-            <span>{sortDir === 'desc' ? '降序' : '升序'}</span>
+            <span>{sortDir === 'desc' ? tr('降序', 'Desc') : tr('升序', 'Asc')}</span>
           </button>
         </div>
 
@@ -609,16 +654,16 @@ export const TasksView: React.FC<Props> = ({
           <button
             type="button"
             onClick={clearAllFilters}
-            className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+            className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25 whitespace-nowrap"
           >
             <X className="h-3.5 w-3.5" />
-            清除全部筛选
+            {tr('清除全部筛选', 'Clear Filters')}
           </button>
         )}
 
         <label
-          className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-400"
-          title="将子任务消耗折叠并计入父任务合计"
+          className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-400 whitespace-nowrap"
+          title={tr('将子任务消耗折叠并计入父任务合计', 'Fold subagent usage into parent task totals')}
         >
           <input
             type="checkbox"
@@ -626,19 +671,27 @@ export const TasksView: React.FC<Props> = ({
             onChange={(e) => setCollapseSubagents(e.target.checked)}
             className="rounded border-slate-600"
           />
-          合并显示子任务
+          {tr('合并显示子任务', 'Collapse subagents')}
         </label>
       </div>
 
       {err && (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-          <span>刷新任务列表失败（当前保留上次已同步的数据）：{err}</span>
+          <span>
+            {tr(
+              '刷新任务列表失败（当前保留上次已同步的数据）：{err}',
+              'Failed to refresh tasks (showing last synced data): {err}',
+              {
+                err: err === 'load_failed' ? tr('加载任务列表失败', 'Request failed') : localizeBackendError(err, lang),
+              }
+            )}
+          </span>
           <button
             type="button"
             onClick={() => setRetryTick((n) => n + 1)}
-            className="shrink-0 rounded bg-rose-500/20 px-2 py-0.5 text-rose-200 hover:bg-rose-500/30"
+            className="shrink-0 rounded bg-rose-500/20 px-2 py-0.5 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap"
           >
-            重试
+            {tr('重试', 'Retry')}
           </button>
         </div>
       )}
@@ -648,31 +701,39 @@ export const TasksView: React.FC<Props> = ({
         <div className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 text-xs ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-100 text-slate-500'}`}>
           <div className="flex flex-wrap items-center gap-2.5">
             <span>
-              已显示 <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>{tasks.length}</strong> / 共{' '}
-              <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>{totalCount}</strong> 条任务
+              {tr('已显示', 'Showing')}{' '}
+              <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>{tasks.length}</strong> /{' '}
+              {tr('共', 'of')}{' '}
+              <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>{totalCount}</strong>{' '}
+              {tr('条任务', isEn && totalCount === 1 ? 'task' : 'tasks')}
             </span>
             {tasks.length > 0 && (
               <button
                 type="button"
                 onClick={toggleSelectAllVisible}
-                className="inline-flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-indigo-300 hover:bg-indigo-500/20"
-                title="仅作用于当前列表，不影响之前搜索中已勾选的任务"
+                className="inline-flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-indigo-300 hover:bg-indigo-500/20 whitespace-nowrap"
+                title={tr(
+                  '仅作用于当前列表，不影响之前搜索中已勾选的任务',
+                  'Applies only to visible rows; keeps tasks selected in earlier searches'
+                )}
               >
                 {allVisibleSelected
-                  ? '取消本页勾选'
+                  ? tr('取消本页勾选', 'Deselect page')
                   : selectedIds.size > 0
-                  ? `追加勾选本页 (${tasks.length})`
-                  : `全选当前列表 (${tasks.length})`}
+                  ? tr('追加勾选本页 ({n})', 'Add page ({n})', { n: tasks.length })
+                  : tr('全选当前列表 ({n})', 'Select all ({n})', { n: tasks.length })}
               </button>
             )}
           </div>
-          {loading && <span>刷新中...</span>}
+          {loading && <span>{tr('刷新中...', 'Refreshing...')}</span>}
         </div>
 
         {/* Mobile/Narrow Card View (< md) */}
         <div className={`divide-y md:hidden ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
           {tasks.length === 0 ? (
-            <div className="py-14 text-center text-xs text-slate-500">当前筛选条件下暂无任务记录</div>
+            <div className="py-14 text-center text-xs text-slate-500">
+              {tr('当前筛选条件下暂无任务记录', 'No tasks match the current filters')}
+            </div>
           ) : (
             tasks.map((t) => {
               const checked = selectedIds.has(t.task_id);
@@ -692,7 +753,7 @@ export const TasksView: React.FC<Props> = ({
                       type="button"
                       onClick={() => toggleSelect(t)}
                       className="mt-0.5 shrink-0 text-slate-400"
-                      aria-label="选择任务"
+                      aria-label={tr('选择任务', 'Select task')}
                     >
                       {checked ? (
                         <CheckSquare className="h-4 w-4 text-indigo-400" />
@@ -712,39 +773,44 @@ export const TasksView: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => onSelectTask(t.task_id)}
-                          className="shrink-0 rounded bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300"
+                          className="shrink-0 rounded bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300 whitespace-nowrap"
                         >
-                          详情
+                          {tr('详情', 'Details')}
                         </button>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
                         <span className="font-medium text-slate-300">{agentLabel(t.agent_id)}</span>
                         {t.sub_agent_name && <span className="text-amber-400">· {t.sub_agent_name}</span>}
-                        <span>· {t.project_name}</span>
+                        <span>· {localizeProjectName(t.project_name, lang)}</span>
                         {t.delegation && (
                           <span
                             className="rounded bg-cyan-500/15 px-1 text-cyan-300"
-                            title={t.delegation.billing_note}
+                            title={localizeDelegationNote(t.delegation.billing_note, t.delegation.from_label, lang)}
                           >
-                            来自 {t.delegation.from_label}
+                            {tr('来自 {src}', 'From {src}', { src: t.delegation.from_label })}
                           </span>
                         )}
                         {t.status === 'running' && (
-                          <span className="rounded bg-emerald-500/20 px-1 text-emerald-400">运行中</span>
+                          <span className="rounded bg-emerald-500/20 px-1 text-emerald-400">
+                            {tr('运行中', 'Running')}
+                          </span>
                         )}
                       </div>
                       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         <span className="font-semibold">
-                          {fmtTokens(t.total_tokens)} · {t.requests}轮 · 命中{t.cache_hit_rate}%
+                          {fmtTokens(t.total_tokens)} · {tr('{n}轮', '{n} req', { n: t.requests })} ·{' '}
+                          {tr('命中{pct}%', '{pct}% hit', { pct: t.cache_hit_rate })}
                           {(t.active_duration_ms ?? 0) > 0 && (
-                            <span className="ml-1 font-normal text-slate-400">· 专注 {fmtActiveDuration(t.active_duration_ms)}</span>
+                            <span className="ml-1 font-normal text-slate-400">
+                              · {tr('专注', 'Focus')} {fmtActiveDuration(t.active_duration_ms)}
+                            </span>
                           )}
                         </span>
                         <span className="inline-flex items-center gap-1 font-medium text-sky-400">
                           {t.billing_type === 'api'
                             ? fmtCost(t.api_cost_usd ?? t.cost_usd, currency, fx)
                             : t.billing_type === 'credit'
-                            ? `赠 ${fmtCost(t.credit_covered_usd ?? t.cost_usd, currency, fx)}`
+                            ? `${tr('赠', 'Cr.')} ${fmtCost(t.credit_covered_usd ?? t.cost_usd, currency, fx)}`
                             : `~${fmtCost(t.cost_usd, currency, fx)}`}
                           {(() => {
                             const est = t.cost_provenance?.estimate_status;
@@ -775,7 +841,8 @@ export const TasksView: React.FC<Props> = ({
                     type="button"
                     onClick={toggleSelectAllVisible}
                     className="inline-flex items-center justify-center text-slate-400 hover:text-indigo-400"
-                    title={allVisibleSelected ? '取消全选' : '全选当前列表'}
+                    title={allVisibleSelected ? tr('取消全选', 'Deselect all') : tr('全选当前列表', 'Select all visible')}
+                    aria-label={allVisibleSelected ? tr('取消全选', 'Deselect all') : tr('全选当前列表', 'Select all visible')}
                   >
                     {allVisibleSelected ? (
                       <CheckSquare className="h-4 w-4 text-indigo-400" />
@@ -784,43 +851,43 @@ export const TasksView: React.FC<Props> = ({
                     )}
                   </button>
                 </th>
-                <th className="py-2.5 pl-2 pr-3">任务名称 / 项目</th>
-                <th className="py-2.5 px-2">助手 / 角色</th>
-                <th className="py-2.5 px-2">状态</th>
-                <th className="py-2.5 px-2">所用模型</th>
+                <th className="py-2.5 pl-2 pr-3">{tr('任务名称 / 项目', 'Task / Project')}</th>
+                <th className="py-2.5 px-2">{tr('助手 / 角色', 'Agent / Role')}</th>
+                <th className="py-2.5 px-2">{tr('状态', 'Status')}</th>
+                <th className="py-2.5 px-2">{tr('所用模型', 'Models')}</th>
                 <th className="py-2.5 px-2 text-right">
                   <button type="button" onClick={() => toggleSort('total_tokens')} className={`inline-flex items-center gap-1 hover:text-indigo-400 ${sortBy === 'total_tokens' ? 'text-indigo-400 font-bold' : ''}`}>
-                    总 Token
+                    {tr('总 Token', 'Total Tokens')}
                     {sortBy === 'total_tokens' ? (sortDir === 'desc' ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />) : <ArrowUpDown className="h-3 w-3 opacity-40" />}
                   </button>
                 </th>
                 <th className="py-2.5 px-2 text-right">
                   <button type="button" onClick={() => toggleSort('input_uncached')} className={`inline-flex items-center gap-1 hover:text-indigo-400 ${sortBy === 'input_uncached' ? 'text-indigo-400 font-bold' : ''}`}>
-                    新输入 / 缓存 / 输出
+                    {tr('新输入 / 缓存 / 输出', 'Input / Cache / Output')}
                     {sortBy === 'input_uncached' ? (sortDir === 'desc' ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />) : <ArrowUpDown className="h-3 w-3 opacity-40" />}
                   </button>
                 </th>
                 <th className="py-2.5 px-2 text-right">
                   <button type="button" onClick={() => toggleSort('cache_hit_rate')} className={`inline-flex items-center gap-1 hover:text-indigo-400 ${sortBy === 'cache_hit_rate' ? 'text-indigo-400 font-bold' : ''}`}>
-                    缓存命中率
+                    {tr('缓存命中率', 'Cache Hit')}
                     {sortBy === 'cache_hit_rate' ? (sortDir === 'desc' ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />) : <ArrowUpDown className="h-3 w-3 opacity-40" />}
                   </button>
                 </th>
                 <th className="py-2.5 px-2 text-right">
                   <button type="button" onClick={() => toggleSort('requests')} className={`inline-flex items-center gap-1 hover:text-indigo-400 ${sortBy === 'requests' ? 'text-indigo-400 font-bold' : ''}`}>
-                    请求 / 工具
+                    {tr('请求 / 工具', 'Req / Tools')}
                     {sortBy === 'requests' ? (sortDir === 'desc' ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />) : <ArrowUpDown className="h-3 w-3 opacity-40" />}
                   </button>
                 </th>
                 <th className="py-2.5 px-2 text-right">
                   <button type="button" onClick={() => toggleSort('cost_usd')} className={`inline-flex items-center gap-1 hover:text-indigo-400 ${sortBy === 'cost_usd' ? 'text-indigo-400 font-bold' : ''}`}>
-                    费用
+                    {tr('费用', 'Cost')}
                     {sortBy === 'cost_usd' ? (sortDir === 'desc' ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />) : <ArrowUpDown className="h-3 w-3 opacity-40" />}
                   </button>
                 </th>
                 <th className="py-2.5 pl-2 pr-4 text-right">
                   <button type="button" onClick={() => toggleSort('last_active')} className={`inline-flex items-center gap-1 hover:text-indigo-400 ${sortBy === 'last_active' ? 'text-indigo-400 font-bold' : ''}`}>
-                    最近活跃
+                    {tr('最近活跃', 'Last Active')}
                     {sortBy === 'last_active' ? (sortDir === 'desc' ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />) : <ArrowUpDown className="h-3 w-3 opacity-40" />}
                   </button>
                 </th>
@@ -830,7 +897,7 @@ export const TasksView: React.FC<Props> = ({
               {tasks.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="py-16 text-center text-slate-500">
-                    当前筛选条件下暂无任务记录
+                    {tr('当前筛选条件下暂无任务记录', 'No tasks match the current filters')}
                   </td>
                 </tr>
               ) : (
@@ -868,27 +935,42 @@ export const TasksView: React.FC<Props> = ({
                           {t.title}
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                          <span className="truncate">{t.project_name}</span>
+                          <span className="truncate">{localizeProjectName(t.project_name, lang)}</span>
                           {t.delegation && (
                             <span
                               className="rounded bg-cyan-500/15 px-1 text-cyan-300 whitespace-nowrap"
-                              title={t.delegation.billing_note}
+                              title={localizeDelegationNote(t.delegation.billing_note, t.delegation.from_label, lang)}
                             >
-                              来自 {t.delegation.from_label}（本端计费）
+                              {tr('来自 {src}（本端计费）', 'From {src} (local bill)', { src: t.delegation.from_label })}
                             </span>
                           )}
                           {t.child_count > 0 && (
-                            <span className="rounded bg-violet-500/15 px-1 text-violet-300">+{t.child_count} 子任务</span>
+                            <span className="rounded bg-violet-500/15 px-1 text-violet-300 whitespace-nowrap">
+                              +{t.child_count} {tr('子任务', isEn && t.child_count === 1 ? 'sub' : 'subs')}
+                            </span>
                           )}
                           {t.compaction_count > 0 && (
-                            <span className="rounded bg-rose-500/15 px-1 text-rose-300">压缩×{t.compaction_count}</span>
+                            <span className="rounded bg-rose-500/15 px-1 text-rose-300 whitespace-nowrap">
+                              {tr('压缩×{n}', 'Compact×{n}', { n: t.compaction_count })}
+                            </span>
                           )}
                           {(t.active_duration_ms ?? 0) > 0 && (
                             <span
                               className="rounded bg-emerald-500/10 px-1 text-emerald-300 whitespace-nowrap"
-                              title={t.wall_duration_ms ? `总跨度 ${fmtActiveDuration(t.wall_duration_ms)} · 专注率 ${t.focus_ratio_pct ?? '—'}%` : '专注时长（按 3 分钟闲置分段统计）'}
+                              title={
+                                t.wall_duration_ms
+                                  ? tr(
+                                      '总跨度 {wall} · 专注率 {pct}%',
+                                      'Wall span {wall} · Focus {pct}%',
+                                      {
+                                        wall: fmtActiveDuration(t.wall_duration_ms),
+                                        pct: t.focus_ratio_pct ?? '—',
+                                      }
+                                    )
+                                  : tr('专注时长（按 3 分钟闲置分段统计）', 'Active focus time (3m idle gap cutoff)')
+                              }
                             >
-                              专注 {fmtActiveDuration(t.active_duration_ms)}
+                              {tr('专注', 'Focus')} {fmtActiveDuration(t.active_duration_ms)}
                             </span>
                           )}
                         </div>
@@ -901,17 +983,11 @@ export const TasksView: React.FC<Props> = ({
                         {t.status === 'running' ? (
                           <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                            运行中
+                            {tr('运行中', 'Running')}
                           </span>
                         ) : (
                           <span className={`rounded px-1.5 py-0.5 text-[10px] ${isDark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-600'}`}>
-                            {t.status === 'completed'
-                              ? '已完成'
-                              : t.status === 'idle'
-                              ? '空闲'
-                              : t.status === 'error'
-                              ? '异常'
-                              : t.status}
+                            {renderStatusText(t.status)}
                           </span>
                         )}
                       </td>
@@ -941,27 +1017,40 @@ export const TasksView: React.FC<Props> = ({
                       </td>
                       <td className="py-2.5 px-2 text-right whitespace-nowrap">
                         {t.billing_type === 'api' ? (
-                          <span className="text-amber-400" title="独立 API 实付">
+                          <span className="text-amber-400" title={tr('独立 API 实付', 'API cash spend')}>
                             {fmtCost(t.api_cost_usd ?? t.cost_usd, currency, fx)}
                           </span>
                         ) : t.billing_type === 'credit' ? (
-                          <span className="text-teal-300" title="订阅赠金池抵扣（独立实付 ¥0）">
-                            赠 {fmtCost(t.credit_covered_usd ?? t.cost_usd, currency, fx)}
+                          <span
+                            className="text-teal-300"
+                            title={tr('订阅赠金池抵扣（独立实付 ¥0）', 'Covered by promo credit ({zero} cash)', {
+                              zero: zeroCash,
+                            })}
+                          >
+                            {tr('赠', 'Cr.')} {fmtCost(t.credit_covered_usd ?? t.cost_usd, currency, fx)}
                           </span>
                         ) : t.billing_type === 'mixed' ? (
-                          <span title="橙=独立API / 青=赠金 / 蓝=订阅等效">
+                          <span
+                            title={tr(
+                              '橙=独立API / 青=赠金 / 蓝=订阅等效',
+                              'Amber=API cash / Teal=Promo credit / Sky=Sub equiv.'
+                            )}
+                          >
                             {(t.api_cost_usd ?? 0) > 0 && (
                               <span className="text-amber-400">{fmtCost(t.api_cost_usd ?? 0, currency, fx)}</span>
                             )}
                             {(t.credit_covered_usd ?? 0) > 0 && (
-                              <span className="ml-0.5 text-teal-300">+赠{fmtCost(t.credit_covered_usd ?? 0, currency, fx)}</span>
+                              <span className="ml-0.5 text-teal-300">
+                                +{tr('赠', 'Cr.')}
+                                {fmtCost(t.credit_covered_usd ?? 0, currency, fx)}
+                              </span>
                             )}
                             {(t.sub_equiv_usd ?? 0) > 0 && (
                               <span className="ml-0.5 text-sky-400">+~{fmtCost(t.sub_equiv_usd ?? 0, currency, fx)}</span>
                             )}
                           </span>
                         ) : (
-                          <span className="text-sky-400" title="订阅包内等效 API 价值">
+                          <span className="text-sky-400" title={tr('订阅包内等效 API 价值', 'Subscription equivalent API value')}>
                             ~{fmtCost(t.cost_usd, currency, fx)}
                           </span>
                         )}
@@ -1001,7 +1090,12 @@ export const TasksView: React.FC<Props> = ({
                 isDark ? 'bg-slate-800 text-slate-200 hover:bg-slate-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              {loading ? '加载中...' : `加载更多（已显示 ${tasks.length} / ${totalCount}）`}
+              {loading
+                ? tr('加载中...', 'Loading...')
+                : tr('加载更多（已显示 {shown} / {total}）', 'Load more ({shown} / {total})', {
+                    shown: tasks.length,
+                    total: totalCount,
+                  })}
             </button>
           </div>
         )}
@@ -1020,13 +1114,17 @@ export const TasksView: React.FC<Props> = ({
             >
               <div className="mb-2 flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-indigo-400">
-                  已记忆的跨搜索勾选清单（{selectedQuickStats.count} 条 · 切换搜索词或刷新页面均自动保留）
+                  {tr(
+                    '已记忆的跨搜索勾选清单（{n} 条 · 切换搜索词或刷新页面均自动保留）',
+                    'Selected Tasks Basket ({n} · persists across searches & reloads)',
+                    { n: selectedQuickStats.count }
+                  )}
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowSelectedBasket(false)}
                   className="rounded p-1 text-slate-400 hover:bg-slate-800/50"
-                  aria-label="收起清单"
+                  aria-label={tr('收起清单', 'Collapse basket')}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1057,8 +1155,8 @@ export const TasksView: React.FC<Props> = ({
                           {item.title}
                         </span>
                         {!inCurrentList && (
-                          <span className="shrink-0 rounded bg-teal-500/15 px-1.5 py-0.5 text-[10px] text-teal-300">
-                            跨搜索记忆
+                          <span className="shrink-0 rounded bg-teal-500/15 px-1.5 py-0.5 text-[10px] text-teal-300 whitespace-nowrap">
+                            {tr('跨搜索记忆', 'Saved across search')}
                           </span>
                         )}
                       </button>
@@ -1068,8 +1166,8 @@ export const TasksView: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => removeSelectedId(item.task_id)}
-                          aria-label={`移除 ${item.title}`}
-                          title="移出勾选"
+                          aria-label={tr('移除 {title}', 'Remove {title}', { title: item.title })}
+                          title={tr('移出勾选', 'Remove from selection')}
                           className="rounded p-0.5 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
                         >
                           <X className="h-3.5 w-3.5" />
@@ -1093,21 +1191,22 @@ export const TasksView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setShowSelectedBasket((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500/15 px-2 py-1 font-bold text-indigo-300 transition hover:bg-indigo-500/25"
-                title="展开或收起跨搜索已勾选任务清单"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500/15 px-2 py-1 font-bold text-indigo-300 transition hover:bg-indigo-500/25 whitespace-nowrap"
+                title={tr('展开或收起跨搜索已勾选任务清单', 'Toggle selected tasks basket')}
               >
                 <FolderArchive className="h-4 w-4" />
-                <span>已选 {selectedQuickStats.count} 条</span>
+                <span>{tr('已选 {n} 条', '{n} selected', { n: selectedQuickStats.count })}</span>
                 {showSelectedBasket ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
               </button>
               {selectedQuickStats.hiddenCount > 0 && (
-                <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-[10px] font-medium text-teal-300">
-                  含 {selectedQuickStats.hiddenCount} 条跨搜索记忆
+                <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-[10px] font-medium text-teal-300 whitespace-nowrap">
+                  {tr('含 {n} 条跨搜索记忆', '+{n} from earlier search', { n: selectedQuickStats.hiddenCount })}
                 </span>
               )}
               {selectedQuickStats.tok > 0 && (
                 <span className="text-slate-400">
-                  累计 <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>{fmtTokens(selectedQuickStats.tok)}</strong> ·{' '}
+                  {tr('累计', 'Total')}{' '}
+                  <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>{fmtTokens(selectedQuickStats.tok)}</strong> ·{' '}
                   <strong className="text-sky-400">{fmtCost(selectedQuickStats.cost, currency, fx)}</strong>
                 </span>
               )}
@@ -1119,7 +1218,7 @@ export const TasksView: React.FC<Props> = ({
                 className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500 whitespace-nowrap"
               >
                 <FolderArchive className="h-3.5 w-3.5" />
-                立即打包核算
+                {tr('立即打包核算', 'Analyze Bundle')}
               </button>
               <button
                 type="button"
@@ -1127,7 +1226,7 @@ export const TasksView: React.FC<Props> = ({
                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/90 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
               >
                 <Save className="h-3.5 w-3.5" />
-                保存为专题包
+                {tr('保存为专题包', 'Save Bundle')}
               </button>
               <button
                 type="button"
@@ -1135,10 +1234,10 @@ export const TasksView: React.FC<Props> = ({
                 className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 whitespace-nowrap ${
                   isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
-                title="清空全部已勾选任务"
+                title={tr('清空全部已勾选任务', 'Clear all selected tasks')}
               >
                 <X className="h-3.5 w-3.5" />
-                清空
+                {tr('清空', 'Clear')}
               </button>
             </div>
           </div>

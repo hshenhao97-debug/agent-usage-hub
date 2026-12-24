@@ -13,7 +13,7 @@ Agent Usage Hub observes the local session logs of **Codex**, **Antigravity**, *
 
 > **Privacy by architecture:** All ingestion and analytics stay on your machine. The hub never proxies or intercepts upstream API traffic, never scrapes browser cookies, and never uploads your logs.
 >
-> **UI language note:** The built-in web UI is currently in Simplified Chinese; English / i18n contributions are very welcome via pull requests!
+> **Bilingual UI (English / 简体中文):** Auto-detects your browser locale on first load, defaults currency to `$` (EN) or `¥` (ZH), and lets you switch instantly via the top-bar `EN / 中` button or `?lang=en|zh`.
 
 ![Agent Usage Hub Overview (synthetic demo data)](docs/images/overview.png)
 *All screenshots in this repository are captured from the built-in `--demo` synthetic dataset. No real personal logs appear anywhere.*
@@ -95,7 +95,9 @@ flowchart LR
 | **Hanako / OpenHanako** | `~/.hanako/usage-ledger.sqlite`, `session-manifest.db`, `task-runtime.sqlite`, live JSONL | `entry_order` / `requestId` dedup; SQLite + WAL signature skip | Provider balance APIs (Moonshot / DeepSeek) via local keys; official Alibaba Bailian Token Plan CLI (`bl usage token-plan --output json`); budget estimates for the rest |
 | **Custom agents** | `POST /api/v1/ingest/batch` (Push Ingest) | Caller-supplied stable `event_id` | Caller-reported snapshots under a restricted schema |
 
-## Core capabilities (v2.1.0)
+## Core capabilities (v2.2.0)
+
+- **Native bilingual dashboard (English / 简体中文)** — full-stack UI localization across all 8 views, modals, drawers, ECharts charts, tooltips, quota status notes, WorkLedger labels, and nine-dimension diagnostic findings. Auto-detects browser language, supports `?lang=en|zh` deep links, and switches instantaneously via the top-bar toggle.
 
 - **Flexible task bundling & cross-day accounting** — group scattered cross-day / multi-agent sessions into reusable **Task Bundles** by combining manual cross-search task selections with unified search rules (`AND` across spaces, `OR` via `|` / `,` / `;`, spanning title, task ID, project name, workspace path, and models used within the selected window). Bundles expand subagents to arbitrary depth, fold onto the highest selected ancestor, enforce exclusion precedence, clip events to the nearest active time window, count each event strictly once, and expose `selection_scope`, `match_source`, `match_evidence`, and `children` (with non-destructive preview clears for saved bundles).
 - **Five-bucket token accounting** — uncached input, cache read, cache write, output, and reasoning tokens per event, task, model, project, and day; cache savings and context-bloat curves included.
@@ -166,6 +168,7 @@ python -m pytest -q
 pip install playwright
 python -m playwright install chromium
 
+python tests/ui_i18n_playwright.py ./_ui_i18n_out                # 5 viewports EN zero-leakage + live EN/ZH toggle
 python tests/ui_audit_playwright.py ./_ui_audit_out              # 5 viewports + auth lock-screen flow
 python tests/ui_work_ledger_playwright.py ./_ui_work_ledger_out  # 4 viewports, WorkLedger drill-down + quota badges
 python tests/ui_quota_sort_playwright.py ./_ui_quota_sort_out    # 6 viewports, mouse/touch/keyboard card sorting

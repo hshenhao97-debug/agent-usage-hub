@@ -2,6 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArchiveRestore, Check, Download, Edit3, ExternalLink, Save, Scale, Trash2, X } from 'lucide-react';
 import { apiDelete, apiGet, apiPost, buildApiUrl, isAbortError } from '../api';
 import { fmtCost, fmtNativeMoney, fmtTokens } from '../format';
+import { useI18n } from '../i18n';
+import {
+  localizeAccountName,
+  localizeBackendError,
+  localizeProjectName,
+  localizeQuotaNote,
+  localizeRenewalTitle,
+} from '../i18n/backendText';
 import {
   CostAnalysis,
   HistoricalBackfillSummary,
@@ -70,38 +78,41 @@ interface EditablePlan {
   billing_note: string;
 }
 
-function verdictBadge(verdict: SubscriptionRoiItem['verdict']) {
+function verdictBadge(
+  verdict: SubscriptionRoiItem['verdict'],
+  tr: (zh: string, en: string) => string
+) {
   if (verdict === 'worth_it') {
     return (
       <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
-        超值续费
+        {tr('超值续费', 'Great Value')}
       </span>
     );
   }
   if (verdict === 'break_even') {
     return (
       <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-        基本持平
+        {tr('基本持平', 'Break Even')}
       </span>
     );
   }
   if (verdict === 'overpaying') {
     return (
       <span className="rounded bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-400">
-        不划算·建议改API
+        {tr('不划算·建议改API', 'Consider API')}
       </span>
     );
   }
   if (verdict === 'unconfigured') {
     return (
       <span className="rounded border border-dashed border-violet-500/60 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
-        待填月费
+        {tr('待填月费', 'Fee Unset')}
       </span>
     );
   }
   return (
     <span className="rounded bg-slate-500/20 px-2 py-0.5 text-[10px] text-slate-400">
-      当期未启用
+      {tr('当期未启用', 'Inactive')}
     </span>
   );
 }
@@ -116,6 +127,7 @@ export const QuotasCostView: React.FC<Props> = ({
   onPricingSaved,
   onOpenCostBreakdown,
 }) => {
+  const { lang, isEn, tr } = useI18n();
   const [data, setData] = useState<QuotasCostPayload | null>(null);
   const [err, setErr] = useState('');
   const [retryTick, setRetryTick] = useState(0);
@@ -141,7 +153,11 @@ export const QuotasCostView: React.FC<Props> = ({
       setBackfillPreview(res);
       setShowBackfillRows(true);
     } catch (ex: any) {
-      setBackfillMsg(`预览失败：${ex?.message || ex}`);
+      setBackfillMsg(
+        tr('预览失败：{msg}', 'Preview failed: {msg}', {
+          msg: localizeBackendError(ex?.message || String(ex), lang),
+        })
+      );
     } finally {
       setBackfillBusy(false);
     }
@@ -155,12 +171,22 @@ export const QuotasCostView: React.FC<Props> = ({
         'api/v1/backfills/codex',
         { apply: true }
       );
-      setBackfillMsg(`已写入独立回补台账 ${res.stats?.written || 0} 个历史线程（净增量 ${fmtTokens(res.stats?.effective_tokens || 0)}）`);
+      setBackfillMsg(
+        tr(
+          '已写入独立回补台账 {n} 个历史线程（净增量 {tok}）',
+          'Backfilled {n} historical threads ({tok} net)',
+          { n: res.stats?.written || 0, tok: fmtTokens(res.stats?.effective_tokens || 0) }
+        )
+      );
       setBackfillPreview(null);
       setRetryTick((n) => n + 1);
       onPricingSaved();
     } catch (ex: any) {
-      setBackfillMsg(`回补失败：${ex?.message || ex}`);
+      setBackfillMsg(
+        tr('回补失败：{msg}', 'Backfill failed: {msg}', {
+          msg: localizeBackendError(ex?.message || String(ex), lang),
+        })
+      );
     } finally {
       setBackfillBusy(false);
     }
@@ -171,13 +197,21 @@ export const QuotasCostView: React.FC<Props> = ({
     setBackfillMsg('');
     try {
       const res = await apiDelete<{ ok: boolean; deleted: number }>('api/v1/backfills/codex');
-      setBackfillMsg(`已清空 ${res.deleted || 0} 条独立回补记录`);
+      setBackfillMsg(
+        tr('已清空 {n} 条独立回补记录', 'Cleared {n} backfill records', {
+          n: res.deleted || 0,
+        })
+      );
       setBackfillPreview(null);
       setShowBackfillRows(false);
       setRetryTick((n) => n + 1);
       onPricingSaved();
     } catch (ex: any) {
-      setBackfillMsg(`清空失败：${ex?.message || ex}`);
+      setBackfillMsg(
+        tr('清空失败：{msg}', 'Clear failed: {msg}', {
+          msg: localizeBackendError(ex?.message || String(ex), lang),
+        })
+      );
     } finally {
       setBackfillBusy(false);
     }
@@ -255,12 +289,14 @@ export const QuotasCostView: React.FC<Props> = ({
         }
       })
       .catch((ex) => {
-        if (!isAbortError(ex)) setErr(ex?.message || '加载额度与成本数据失败');
+        if (!isAbortError(ex)) {
+          setErr(localizeBackendError(ex?.message, lang) || tr('加载额度与成本数据失败', 'Failed to load quotas & costs'));
+        }
       });
     return () => {
       ac.abort();
     };
-  }, [startDate, endDate, refreshSeq, retryTick]);
+  }, [startDate, endDate, refreshSeq, retryTick, lang, tr]);
 
   const fx = data?.exchange_rate_cny_per_usd || 7.25;
   const ca = data?.cost_analysis;
@@ -292,7 +328,7 @@ export const QuotasCostView: React.FC<Props> = ({
       },
       series: [
         {
-          name: '等效 API 价值',
+          name: tr('等效 API 价值', 'API Equiv. Value'),
           type: 'line',
           smooth: 0.25,
           showSymbol: false,
@@ -301,7 +337,7 @@ export const QuotasCostView: React.FC<Props> = ({
           data: data.daily_costs.map((d) => Number((d.all_api_equiv_usd * mul).toFixed(2))),
         },
         {
-          name: '包月订阅分摊(实付)',
+          name: tr('包月订阅分摊(实付)', 'Subscription (Cash)'),
           type: 'bar',
           stack: 'cash',
           barMaxWidth: 20,
@@ -309,7 +345,7 @@ export const QuotasCostView: React.FC<Props> = ({
           data: data.daily_costs.map((d) => Number((d.fixed_sub_cost_usd * mul).toFixed(2))),
         },
         {
-          name: '按量 API 支出(实付)',
+          name: tr('按量 API 支出(实付)', 'API Pay-Go (Cash)'),
           type: 'bar',
           stack: 'cash',
           barMaxWidth: 20,
@@ -317,7 +353,7 @@ export const QuotasCostView: React.FC<Props> = ({
           data: data.daily_costs.map((d) => Number((d.api_cost_usd * mul).toFixed(2))),
         },
         {
-          name: '缓存节省金额',
+          name: tr('缓存节省金额', 'Cache Savings'),
           type: 'line',
           smooth: 0.25,
           showSymbol: false,
@@ -327,7 +363,7 @@ export const QuotasCostView: React.FC<Props> = ({
         },
       ],
     };
-  }, [data, currency, fx, isDark]);
+  }, [data, currency, fx, isDark, lang, tr]);
 
   const handleSavePricing = async () => {
     setSaveMsg('');
@@ -337,10 +373,18 @@ export const QuotasCostView: React.FC<Props> = ({
         exchange_rate_cny_per_usd: Number(fxInput) || 7.25,
         models: parsed,
       });
-      setSaveMsg(`已保存并重算 ${res.recomputed_events} 条历史记录费用`);
+      setSaveMsg(
+        tr('已保存并重算 {n} 条历史记录费用', 'Saved & recomputed {n} records', {
+          n: res.recomputed_events,
+        })
+      );
       onPricingSaved();
     } catch (ex: any) {
-      setSaveMsg(`保存失败：${ex?.message || 'JSON 格式错误'}`);
+      setSaveMsg(
+        tr('保存失败：{msg}', 'Save failed: {msg}', {
+          msg: localizeBackendError(ex?.message, lang) || tr('JSON 格式错误', 'Invalid JSON'),
+        })
+      );
     }
   };
 
@@ -380,11 +424,15 @@ export const QuotasCostView: React.FC<Props> = ({
       });
       await apiPost('api/v1/accounts/subscriptions', { plans });
       setEditingPlans(false);
-      setPlanSaveMsg('订阅月费与周期已保存并即时重算');
+      setPlanSaveMsg(tr('订阅月费与周期已保存并即时重算', 'Plans saved & recomputed'));
       onPricingSaved();
       window.setTimeout(() => setPlanSaveMsg(''), 4000);
     } catch (ex: any) {
-      setPlanSaveMsg(`保存失败：${ex?.message || '请求异常'}`);
+      setPlanSaveMsg(
+        tr('保存失败：{msg}', 'Save failed: {msg}', {
+          msg: localizeBackendError(ex?.message, lang) || tr('请求异常', 'Request failed'),
+        })
+      );
     }
   };
 
@@ -397,11 +445,13 @@ export const QuotasCostView: React.FC<Props> = ({
           onClick={() => setRetryTick((n) => n + 1)}
           className="mt-2 rounded-lg bg-rose-500/20 px-3 py-1 font-medium text-rose-200 hover:bg-rose-500/30"
         >
-          重试加载
+          {tr('重试加载', 'Retry')}
         </button>
       </div>
     ) : (
-      <div className="py-16 text-center text-sm text-slate-400">加载额度与成本中...</div>
+      <div className="py-16 text-center text-sm text-slate-400">
+        {tr('加载额度与成本中...', 'Loading quotas & costs...')}
+      </div>
     );
   }
 
@@ -411,13 +461,17 @@ export const QuotasCostView: React.FC<Props> = ({
     <div className="space-y-5">
       {err && (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-          <span>刷新失败（当前展示上次已同步的数据）：{err}</span>
+          <span>
+            {tr('刷新失败（当前展示上次已同步的数据）：{err}', 'Refresh failed (showing cached data): {err}', {
+              err,
+            })}
+          </span>
           <button
             type="button"
             onClick={() => setRetryTick((n) => n + 1)}
             className="shrink-0 rounded bg-rose-500/20 px-2 py-0.5 text-rose-200 hover:bg-rose-500/30"
           >
-            重试
+            {tr('重试', 'Retry')}
           </button>
         </div>
       )}
@@ -426,10 +480,15 @@ export const QuotasCostView: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
             <span>
-              <strong>模型未配置单价提醒：</strong>
-              以下高用量模型暂未设置单价，当前按默认费率估算（输入 $1 / 缓存 $0.1 / 输出 $4，每百万 Token）：
+              <strong>{tr('模型未配置单价提醒：', 'Unpriced models: ')}</strong>
+              {tr(
+                '以下高用量模型暂未设置单价，当前按默认费率估算（输入 $1 / 缓存 $0.1 / 输出 $4，每百万 Token）：',
+                'Using fallback rates ($1 in / $0.1 cache / $4 out per 1M tokens) for: '
+              )}
               <span className="ml-1 font-mono text-[11px] text-amber-300">
-                {(data.unpriced_models || []).map((m) => `${m.model}(${fmtTokens(m.total_tokens)})`).join('、')}
+                {(data.unpriced_models || [])
+                  .map((m) => `${m.model}(${fmtTokens(m.total_tokens)})`)
+                  .join(isEn ? ', ' : '、')}
               </span>
             </span>
           </div>
@@ -440,7 +499,7 @@ export const QuotasCostView: React.FC<Props> = ({
             }}
             className="shrink-0 rounded-lg bg-amber-500/20 px-2.5 py-1 font-medium text-amber-300 hover:bg-amber-500/30"
           >
-            配置模型单价
+            {tr('配置模型单价', 'Edit Pricing')}
           </button>
         </div>
       )}
@@ -451,9 +510,14 @@ export const QuotasCostView: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <Scale className="h-4 w-4 text-violet-400" />
             <div>
-              <h2 className="text-sm font-bold tracking-tight">订阅与 API 成本对比</h2>
+              <h2 className="text-sm font-bold tracking-tight">
+                {tr('订阅与 API 成本对比', 'Subscription vs. API Cost')}
+              </h2>
               <p className="text-[11px] text-slate-400">
-                对照实际现金支出（订阅月费 + 按量 API）与全部按 API 单价折算的等效价值
+                {tr(
+                  '对照实际现金支出（订阅月费 + 按量 API）与全部按 API 单价折算的等效价值',
+                  'Compare cash spend (subscriptions + API) against API-equivalent value'
+                )}
               </p>
             </div>
           </div>
@@ -470,21 +534,21 @@ export const QuotasCostView: React.FC<Props> = ({
               }`}
             >
               <Edit3 className="h-3.5 w-3.5" />
-              {editingPlans ? '取消编辑' : '设置月费与起止日期'}
+              {editingPlans ? tr('取消编辑', 'Cancel Edit') : tr('设置月费与起止日期', 'Edit Plans & Dates')}
             </button>
             <button
               type="button"
               onClick={togglePricingEditor}
               className={`rounded-lg border px-2.5 py-1.5 ${isDark ? 'border-slate-700 bg-slate-950 hover:bg-slate-800' : 'border-slate-300 bg-white hover:bg-slate-50'}`}
             >
-              {showPricing ? '收起单价表' : '编辑模型单价'}
+              {showPricing ? tr('收起单价表', 'Hide Pricing') : tr('编辑模型单价', 'Edit Pricing')}
             </button>
             <a
               href={buildApiUrl('api/v1/export/csv', { start_date: startDate, end_date: endDate })}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500"
             >
               <Download className="h-3.5 w-3.5" />
-              导出 CSV
+              {tr('导出 CSV', 'Export CSV')}
             </a>
           </div>
         </div>
@@ -492,7 +556,7 @@ export const QuotasCostView: React.FC<Props> = ({
         {/* 4 Decision KPI Cards (Equivalent API Value First!) */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <div className={`rounded-lg border p-3 ${isDark ? 'border-sky-500/35 bg-slate-950/60' : 'border-sky-200 bg-sky-50/40'}`}>
-            <div className="text-[11px] text-slate-400">等效 API 总价值</div>
+            <div className="text-[11px] text-slate-400">{tr('等效 API 总价值', 'API Equiv. Value')}</div>
             <div className="mt-1 text-2xl font-bold tabular-nums text-sky-400">
               {fmtCost(ca.all_api_equiv_usd, currency, fx)}
             </div>
@@ -501,9 +565,11 @@ export const QuotasCostView: React.FC<Props> = ({
                 type="button"
                 onClick={() => onOpenCostBreakdown?.('subscription')}
                 className="text-sky-300 hover:underline"
-                title="查看订阅包内等效明细"
+                title={tr('查看订阅包内等效明细', 'View subscription equiv. breakdown')}
               >
-                订阅包内 {fmtCost(ca.direct_subscription_shadow_usd ?? ca.subscription_shadow_usd, currency, fx)}
+                {tr('订阅包内 {amt}', 'Sub {amt}', {
+                  amt: fmtCost(ca.direct_subscription_shadow_usd ?? ca.subscription_shadow_usd, currency, fx),
+                })}
               </button>
               {(ca.api_credit_covered_usd || 0) > 0 && (
                 <button
@@ -511,7 +577,9 @@ export const QuotasCostView: React.FC<Props> = ({
                   onClick={() => onOpenCostBreakdown?.('credit')}
                   className="rounded bg-teal-500/15 px-1.5 py-0.5 font-medium text-teal-300 hover:bg-teal-500/25"
                 >
-                  赠金 {fmtCost(ca.api_credit_covered_usd || 0, currency, fx)}
+                  {tr('赠金 {amt}', 'Credit {amt}', {
+                    amt: fmtCost(ca.api_credit_covered_usd || 0, currency, fx),
+                  })}
                 </button>
               )}
               <button
@@ -519,16 +587,23 @@ export const QuotasCostView: React.FC<Props> = ({
                 onClick={() => onOpenCostBreakdown?.('api')}
                 className="rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-400 hover:bg-amber-500/25"
               >
-                按量 API {fmtCost(ca.api_actual_usd, currency, fx)}
+                {tr('按量 API {amt}', 'API {amt}', { amt: fmtCost(ca.api_actual_usd, currency, fx) })}
               </button>
             </div>
             <div className="mt-1 text-[10px] text-slate-500">
-              订阅与赠金承担 {fmtTokens(ca.workload_structure.sub_tokens + (ca.workload_structure.credit_tokens || 0))}（占总用量 {ca.workload_structure.sub_token_pct}%）
+              {tr(
+                '订阅与赠金承担 {tok}（占总用量 {pct}%）',
+                'Subs & credits cover {tok} ({pct}% of total)',
+                {
+                  tok: fmtTokens(ca.workload_structure.sub_tokens + (ca.workload_structure.credit_tokens || 0)),
+                  pct: ca.workload_structure.sub_token_pct,
+                }
+              )}
             </div>
           </div>
 
           <div className={`rounded-lg border p-3 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
-            <div className="text-[11px] text-slate-400">实际现金支出</div>
+            <div className="text-[11px] text-slate-400">{tr('实际现金支出', 'Cash Spend')}</div>
             <div className="mt-1 text-2xl font-bold tabular-nums text-violet-300">
               {fmtCost(ca.total_cash_usd, currency, fx)}
             </div>
@@ -541,23 +616,29 @@ export const QuotasCostView: React.FC<Props> = ({
                 type="button"
                 onClick={() => onOpenCostBreakdown?.('subscription')}
                 className="text-violet-300 hover:underline"
-                title="查看订阅分摊与包内明细"
+                title={tr('查看订阅分摊与包内明细', 'View subscription allocation')}
               >
-                订阅 {fmtCost(ca.fixed_subscription_usd, currency, fx)} ({ca.cash_structure.fixed_pct}%)
+                {tr('订阅 {amt} ({pct}%)', 'Sub {amt} ({pct}%)', {
+                  amt: fmtCost(ca.fixed_subscription_usd, currency, fx),
+                  pct: ca.cash_structure.fixed_pct,
+                })}
               </button>
               <button
                 type="button"
                 onClick={() => onOpenCostBreakdown?.('api')}
                 className="rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-400 transition hover:bg-amber-500/25"
-                title="查看按量 API 现金支出明细"
+                title={tr('查看按量 API 现金支出明细', 'View API cash spend details')}
               >
-                按量 API {fmtCost(ca.api_actual_usd, currency, fx)} ({ca.cash_structure.api_pct}%) · 明细
+                {tr('按量 API {amt} ({pct}%) · 明细', 'API {amt} ({pct}%) · Details', {
+                  amt: fmtCost(ca.api_actual_usd, currency, fx),
+                  pct: ca.cash_structure.api_pct,
+                })}
               </button>
             </div>
           </div>
 
           <div className={`rounded-lg border p-3 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
-            <div className="text-[11px] text-slate-400">订阅净节省与回报倍数</div>
+            <div className="text-[11px] text-slate-400">{tr('订阅净节省与回报倍数', 'Net Savings & ROI')}</div>
             <div className="mt-1 flex items-baseline gap-2 tabular-nums">
               <span className={`text-2xl font-bold ${netPositive ? 'text-emerald-400' : 'text-rose-400'}`}>
                 {netPositive ? '+' : ''}
@@ -571,20 +652,30 @@ export const QuotasCostView: React.FC<Props> = ({
             </div>
             <div className="mt-2 text-[11px] text-slate-400">
               {ca.overall_sub_roi_multiple === null
-                ? '当前周期无已计费订阅覆盖'
+                ? tr('当前周期无已计费订阅覆盖', 'No billed subscriptions in range')
                 : ca.overall_sub_roi_multiple >= 1.5
-                ? `等效价值为实付月费的 ${ca.overall_sub_roi_multiple} 倍，继续包月更划算`
+                ? tr(
+                    '等效价值为实付月费的 {r} 倍，继续包月更划算',
+                    '{r}x cash fee — keeping subscriptions pays off',
+                    { r: ca.overall_sub_roi_multiple }
+                  )
                 : ca.overall_sub_roi_multiple >= 0.8
-                ? '订阅费与按量 API 费用基本持平，可按使用频率选择'
-                : '当前订阅费高于等效 API 价值，建议评估降档或改用按量 API'}
+                ? tr(
+                    '订阅费与按量 API 费用基本持平，可按使用频率选择',
+                    'Roughly break-even vs. pay-as-you-go API'
+                  )
+                : tr(
+                    '当前订阅费高于等效 API 价值，建议评估降档或改用按量 API',
+                    'Fee exceeds API value — consider downgrading or API'
+                  )}
             </div>
           </div>
 
           <div className={`rounded-lg border p-3 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
-            <div className="text-[11px] text-slate-400">每百万 Token 有效实付单价</div>
+            <div className="text-[11px] text-slate-400">{tr('每百万 Token 有效实付单价', 'Effective Cost / 1M Tokens')}</div>
             <div className="mt-1.5 space-y-1 text-xs tabular-nums">
               <div className="flex justify-between">
-                <span className="text-violet-300">订阅实付均价</span>
+                <span className="text-violet-300">{tr('订阅实付均价', 'Sub effective')}</span>
                 <strong className="text-violet-300">
                   {ca.unit_cost_per_1m.sub_effective_usd !== null
                     ? `${fmtCost(ca.unit_cost_per_1m.sub_effective_usd, currency, fx)}/1M`
@@ -592,7 +683,7 @@ export const QuotasCostView: React.FC<Props> = ({
                 </strong>
               </div>
               <div className="flex justify-between">
-                <span className="text-amber-400">API 实付均价</span>
+                <span className="text-amber-400">{tr('API 实付均价', 'API actual')}</span>
                 <strong className="text-amber-400">
                   {ca.unit_cost_per_1m.api_actual_usd !== null
                     ? `${fmtCost(ca.unit_cost_per_1m.api_actual_usd, currency, fx)}/1M`
@@ -600,7 +691,7 @@ export const QuotasCostView: React.FC<Props> = ({
                 </strong>
               </div>
               <div className="flex justify-between text-[11px] text-slate-500">
-                <span>订阅按 API 折算</span>
+                <span>{tr('订阅按 API 折算', 'Sub API-equiv.')}</span>
                 <span>
                   {ca.unit_cost_per_1m.sub_shadow_usd !== null
                     ? `${fmtCost(ca.unit_cost_per_1m.sub_shadow_usd, currency, fx)}/1M`
@@ -615,11 +706,11 @@ export const QuotasCostView: React.FC<Props> = ({
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className={`rounded-lg border p-3 ${isDark ? 'border-slate-800/80 bg-slate-950/45' : 'border-slate-200 bg-slate-50'}`}>
             <div className="mb-1.5 flex justify-between text-[11px] tabular-nums">
-              <span className="font-medium text-slate-300">现金支出构成</span>
+              <span className="font-medium text-slate-300">{tr('现金支出构成', 'Cash Mix')}</span>
               <span>
-                <span className="text-violet-300">包月订阅 {ca.cash_structure.fixed_pct}%</span>
+                <span className="text-violet-300">{tr('包月订阅 {p}%', 'Sub {p}%', { p: ca.cash_structure.fixed_pct })}</span>
                 {' / '}
-                <span className="text-amber-400">按量 API {ca.cash_structure.api_pct}%</span>
+                <span className="text-amber-400">{tr('按量 API {p}%', 'API {p}%', { p: ca.cash_structure.api_pct })}</span>
               </span>
             </div>
             <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
@@ -630,11 +721,11 @@ export const QuotasCostView: React.FC<Props> = ({
 
           <div className={`rounded-lg border p-3 ${isDark ? 'border-slate-800/80 bg-slate-950/45' : 'border-slate-200 bg-slate-50'}`}>
             <div className="mb-1.5 flex justify-between text-[11px] tabular-nums">
-              <span className="font-medium text-slate-300">工作量分担</span>
+              <span className="font-medium text-slate-300">{tr('工作量分担', 'Token Mix')}</span>
               <span>
-                <span className="text-sky-400">包月订阅 {ca.workload_structure.sub_token_pct}%</span>
+                <span className="text-sky-400">{tr('包月订阅 {p}%', 'Sub {p}%', { p: ca.workload_structure.sub_token_pct })}</span>
                 {' / '}
-                <span className="text-amber-400">按量 API {ca.workload_structure.api_token_pct}%</span>
+                <span className="text-amber-400">{tr('按量 API {p}%', 'API {p}%', { p: ca.workload_structure.api_token_pct })}</span>
               </span>
             </div>
             <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
@@ -648,7 +739,7 @@ export const QuotasCostView: React.FC<Props> = ({
         {ca.decision_forecasts && ca.decision_forecasts.length > 0 && (
           <div className="mt-4">
             <h3 className="mb-2 text-xs font-semibold text-slate-300">
-              赠金消耗与套餐调整测算
+              {tr('赠金消耗与套餐调整测算', 'Credit Runway & Plan Forecasts')}
             </h3>
             <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
               {ca.decision_forecasts.map((fc) => {
@@ -668,48 +759,57 @@ export const QuotasCostView: React.FC<Props> = ({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold">{fc.title}</span>
+                      <span className="font-semibold">{localizeRenewalTitle(fc.title, lang)}</span>
                       {fc.switch_date && (
                         <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 tabular-nums">
-                          {isCredit ? '到期' : '变更'} {fc.switch_date}
+                          {isCredit ? tr('到期', 'Expires') : tr('变更', 'Switch')} {fc.switch_date}
                         </span>
                       )}
                     </div>
                     {isCredit ? (
                       <div className="mt-2 space-y-1 text-[11px] text-slate-400 tabular-nums">
                         <div className="flex justify-between">
-                          <span>赠金剩余 / 总额</span>
+                          <span>{tr('赠金剩余 / 总额', 'Remaining / Granted')}</span>
                           <strong className="text-teal-300">
                             {fmtCost(fc.remaining_usd ?? 0, currency, fx)} / {fmtCost(fc.total_granted_usd ?? 0, currency, fx)}
                           </strong>
                         </div>
                         <div className="flex justify-between">
-                          <span>日均消耗（剩 {fc.days_remaining} 天）</span>
-                          <span className="text-slate-200">{fmtCost(fc.daily_burn_usd ?? 0, currency, fx)}/天</span>
+                          <span>{tr('日均消耗（剩 {d} 天）', 'Daily burn ({d}d left)', { d: fc.days_remaining ?? 0 })}</span>
+                          <span className="text-slate-200">
+                            {tr('{amt}/天', '{amt}/d', { amt: fmtCost(fc.daily_burn_usd ?? 0, currency, fx) })}
+                          </span>
                         </div>
                         <div className="flex justify-between">
-                          <span>到期后预计月增 API 支出</span>
+                          <span>{tr('到期后预计月增 API 支出', 'Est. post-expiry API/mo')}</span>
                           <strong className="text-amber-400">
-                            +{fmtCost(fc.post_expiry_monthly_est_usd ?? 0, currency, fx)}/月
+                            {tr('+{amt}/月', '+{amt}/mo', {
+                              amt: fmtCost(fc.post_expiry_monthly_est_usd ?? 0, currency, fx),
+                            })}
                           </strong>
                         </div>
                       </div>
                     ) : (
                       <div className="mt-2 space-y-1 text-[11px] text-slate-400 tabular-nums">
                         <div className="flex justify-between">
-                          <span>现套餐 → 目标套餐</span>
+                          <span>{tr('现套餐 → 目标套餐', 'Current → Target')}</span>
                           <strong className="text-violet-300">
-                            {fmtCost(fc.current_monthly_usd ?? 0, currency, fx)} → {fmtCost(fc.target_monthly_usd ?? 0, currency, fx)}/月
+                            {tr('{a} → {b}/月', '{a} → {b}/mo', {
+                              a: fmtCost(fc.current_monthly_usd ?? 0, currency, fx),
+                              b: fmtCost(fc.target_monthly_usd ?? 0, currency, fx),
+                            })}
                           </strong>
                         </div>
                         <div className="flex justify-between">
-                          <span>调整后预计年省</span>
+                          <span>{tr('调整后预计年省', 'Est. annual saving')}</span>
                           <strong className="text-emerald-400">
-                            省 {fmtCost(fc.annual_saving_usd ?? 0, currency, fx)}/年
+                            {tr('省 {amt}/年', 'Save {amt}/yr', {
+                              amt: fmtCost(fc.annual_saving_usd ?? 0, currency, fx),
+                            })}
                           </strong>
                         </div>
                         <div className="flex justify-between">
-                          <span>预计回报倍数变化</span>
+                          <span>{tr('预计回报倍数变化', 'Projected ROI')}</span>
                           <span className="text-sky-400">
                             {fc.current_projected_roi ?? '—'}x → <strong>{fc.target_projected_roi ?? '—'}x</strong>
                           </span>
@@ -727,7 +827,11 @@ export const QuotasCostView: React.FC<Props> = ({
         <div className="mt-4">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-slate-300">
-              各订阅套餐明细与性价比（按账单周期核算，1 USD ≈ {ca.exchange_rate_aud_per_usd} AUD ≈ {fx} CNY）
+              {tr(
+                '各订阅套餐明细与性价比（按账单周期核算，1 USD ≈ {aud} AUD ≈ {fx} CNY）',
+                'Subscription ROI by Billing Cycle (1 USD ≈ {aud} AUD ≈ {fx} CNY)',
+                { aud: ca.exchange_rate_aud_per_usd, fx }
+              )}
             </h3>
             {planSaveMsg && <span className="text-xs text-emerald-400">{planSaveMsg}</span>}
             {editingPlans && (
@@ -738,7 +842,7 @@ export const QuotasCostView: React.FC<Props> = ({
                   className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
                 >
                   <Check className="h-3.5 w-3.5" />
-                  保存全部订阅设置
+                  {tr('保存全部订阅设置', 'Save Plans')}
                 </button>
                 <button
                   type="button"
@@ -746,7 +850,7 @@ export const QuotasCostView: React.FC<Props> = ({
                   className="inline-flex items-center gap-1 rounded-md bg-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-600"
                 >
                   <X className="h-3.5 w-3.5" />
-                  取消
+                  {tr('取消', 'Cancel')}
                 </button>
               </div>
             )}
@@ -756,6 +860,8 @@ export const QuotasCostView: React.FC<Props> = ({
           <div className="space-y-2.5 md:hidden">
             {ca.subscriptions.map((s) => {
               const draft = planDrafts[s.account_id];
+              const displayName = localizeAccountName(s.display_name, s.account_id, lang);
+              const noteText = localizeQuotaNote(s.billing_note, lang);
               return (
                 <div
                   key={s.account_id}
@@ -766,22 +872,22 @@ export const QuotasCostView: React.FC<Props> = ({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1 font-semibold">
-                        <span>{s.display_name}</span>
+                        <span>{displayName}</span>
                         {s.console_url && /^https?:\/\//i.test(s.console_url) && (
                           <a
                             href={s.console_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            title={`打开平台控制台 / 登录管理 (${s.console_url})`}
+                            title={tr('打开平台控制台 / 登录管理 ({url})', 'Open console ({url})', { url: s.console_url })}
                             className={`shrink-0 transition ${isDark ? 'text-slate-500 hover:text-sky-300' : 'text-slate-400 hover:text-sky-600'}`}
                           >
                             <ExternalLink className="h-3 w-3" />
                           </a>
                         )}
                       </div>
-                      <div className="mt-0.5 text-[11px] leading-snug text-slate-400">{s.billing_note}</div>
+                      <div className="mt-0.5 text-[11px] leading-snug text-slate-400">{noteText}</div>
                     </div>
-                    <div className="shrink-0">{verdictBadge(s.verdict)}</div>
+                    <div className="shrink-0">{verdictBadge(s.verdict, tr)}</div>
                   </div>
                   {editingPlans && draft ? (
                     <div className="mt-2.5 grid grid-cols-2 gap-2">
@@ -830,23 +936,25 @@ export const QuotasCostView: React.FC<Props> = ({
                   ) : (
                     <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-slate-800/60 pt-2 text-[11px]">
                       <div>
-                        <span className="text-slate-500">等效 API：</span>
+                        <span className="text-slate-500">{tr('等效 API：', 'API Equiv.: ')}</span>
                         <strong className="text-sky-400">{fmtCost(s.period_shadow_usd, currency, fx)}</strong>
                       </div>
                       <div className="text-right">
-                        <span className="text-slate-500">订阅分摊：</span>
+                        <span className="text-slate-500">{tr('订阅分摊：', 'Sub Alloc.: ')}</span>
                         <strong className="text-violet-300">
                           {s.fee_configured ? fmtCost(s.period_fixed_usd, currency, fx) : '—'}
                         </strong>
                       </div>
                       <div>
-                        <span className="text-slate-500">月费：</span>
+                        <span className="text-slate-500">{tr('月费：', 'Fee: ')}</span>
                         <span className="text-slate-300">
-                          {s.fee_configured ? `${fmtNativeMoney(s.monthly_fee, s.fee_currency)}/月` : '未配置'}
+                          {s.fee_configured
+                            ? tr('{fee}/月', '{fee}/mo', { fee: fmtNativeMoney(s.monthly_fee, s.fee_currency) })
+                            : tr('未配置', 'Unset')}
                         </span>
                       </div>
                       <div className="text-right">
-                        <span className="text-slate-500">回报倍数：</span>
+                        <span className="text-slate-500">{tr('回报倍数：', 'ROI: ')}</span>
                         {s.roi_multiple !== null ? (
                           <strong className={s.roi_multiple >= 1.0 ? 'text-emerald-400' : 'text-rose-400'}>
                             {s.roi_multiple}x
@@ -866,37 +974,39 @@ export const QuotasCostView: React.FC<Props> = ({
             <table className="w-full text-left text-xs tabular-nums">
               <thead className={`border-b whitespace-nowrap ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
                 <tr>
-                  <th className="py-2 pl-3 pr-2">订阅套餐与账单说明</th>
-                  <th className="py-2 px-2">月费 / 币种</th>
-                  <th className="py-2 px-2">有效周期</th>
-                  <th className="py-2 px-2 text-right">周期订阅实付</th>
-                  <th className="py-2 px-2 text-right">周期等效 API</th>
-                  <th className="py-2 px-2 text-right">用量 Token</th>
-                  <th className="py-2 px-2 text-right">回报倍数 / 净省</th>
-                  <th className="py-2 pl-2 pr-3 text-right">评估</th>
+                  <th className="py-2 pl-3 pr-2">{tr('订阅套餐与账单说明', 'Plan & Notes')}</th>
+                  <th className="py-2 px-2">{tr('月费 / 币种', 'Monthly Fee')}</th>
+                  <th className="py-2 px-2">{tr('有效周期', 'Period')}</th>
+                  <th className="py-2 px-2 text-right">{tr('周期订阅实付', 'Sub Cash')}</th>
+                  <th className="py-2 px-2 text-right">{tr('周期等效 API', 'API Equiv.')}</th>
+                  <th className="py-2 px-2 text-right">{tr('用量 Token', 'Tokens')}</th>
+                  <th className="py-2 px-2 text-right">{tr('回报倍数 / 净省', 'ROI / Net')}</th>
+                  <th className="py-2 pl-2 pr-3 text-right">{tr('评估', 'Status')}</th>
                 </tr>
               </thead>
               <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
                 {ca.subscriptions.map((s) => {
                   const draft = planDrafts[s.account_id];
+                  const displayName = localizeAccountName(s.display_name, s.account_id, lang);
+                  const noteText = localizeQuotaNote(s.billing_note, lang);
                   return (
                     <tr key={s.account_id} className={isDark ? 'hover:bg-slate-800/35' : 'hover:bg-slate-50'}>
                       <td className="max-w-[280px] py-2.5 pl-3 pr-2">
                         <div className="flex items-center gap-1 font-semibold">
-                          <span>{s.display_name}</span>
+                          <span>{displayName}</span>
                           {s.console_url && /^https?:\/\//i.test(s.console_url) && (
                             <a
                               href={s.console_url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              title={`打开平台控制台 / 登录管理 (${s.console_url})`}
+                              title={tr('打开平台控制台 / 登录管理 ({url})', 'Open console ({url})', { url: s.console_url })}
                               className={`shrink-0 transition ${isDark ? 'text-slate-500 hover:text-sky-300' : 'text-slate-400 hover:text-sky-600'}`}
                             >
                               <ExternalLink className="h-3 w-3" />
                             </a>
                           )}
                         </div>
-                        <div className="mt-0.5 text-[10px] leading-snug text-slate-400">{s.billing_note}</div>
+                        <div className="mt-0.5 text-[10px] leading-snug text-slate-400">{noteText}</div>
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">
                         {editingPlans && draft ? (
@@ -931,9 +1041,11 @@ export const QuotasCostView: React.FC<Props> = ({
                         ) : s.fee_configured ? (
                           <div>
                             <span className="font-medium text-violet-300">
-                              {fmtNativeMoney(s.monthly_fee, s.fee_currency)}/月
+                              {tr('{fee}/月', '{fee}/mo', { fee: fmtNativeMoney(s.monthly_fee, s.fee_currency) })}
                             </span>
-                            <div className="text-[10px] text-slate-500">≈ {fmtCost(s.monthly_fee_usd, currency, fx)}/月</div>
+                            <div className="text-[10px] text-slate-500">
+                              ≈ {tr('{fee}/月', '{fee}/mo', { fee: fmtCost(s.monthly_fee_usd, currency, fx) })}
+                            </div>
                           </div>
                         ) : (
                           <button
@@ -941,7 +1053,7 @@ export const QuotasCostView: React.FC<Props> = ({
                             onClick={openPlanEditor}
                             className="rounded border border-dashed border-violet-500/60 px-2 py-0.5 text-[11px] text-violet-300 hover:bg-violet-500/10"
                           >
-                            + 填写月费
+                            {tr('+ 填写月费', '+ Set Fee')}
                           </button>
                         )}
                       </td>
@@ -973,8 +1085,12 @@ export const QuotasCostView: React.FC<Props> = ({
                           </div>
                         ) : (
                           <div>
-                            <div>{s.active_from || '自动'} ~ {s.active_to || '持续'}</div>
-                            <div className="text-[10px] text-slate-500">本周期计费 {s.active_overlap_days} 天</div>
+                            <div>
+                              {s.active_from || tr('自动', 'Auto')} ~ {s.active_to || tr('持续', 'Ongoing')}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {tr('本周期计费 {d} 天', '{d} billed d', { d: s.active_overlap_days })}
+                            </div>
                           </div>
                         )}
                       </td>
@@ -986,7 +1102,9 @@ export const QuotasCostView: React.FC<Props> = ({
                       </td>
                       <td className="py-2.5 px-2 text-right text-slate-300">
                         {fmtTokens(s.period_tokens)}
-                        <div className="text-[10px] text-slate-500">{s.period_requests.toLocaleString()} 次</div>
+                        <div className="text-[10px] text-slate-500">
+                          {tr('{n} 次', '{n} reqs', { n: s.period_requests.toLocaleString() })}
+                        </div>
                       </td>
                       <td className="py-2.5 px-2 text-right">
                         {s.roi_multiple !== null ? (
@@ -1003,7 +1121,7 @@ export const QuotasCostView: React.FC<Props> = ({
                           <span className="text-slate-500">—</span>
                         )}
                       </td>
-                      <td className="py-2.5 pl-2 pr-3 text-right whitespace-nowrap">{verdictBadge(s.verdict)}</td>
+                      <td className="py-2.5 pl-2 pr-3 text-right whitespace-nowrap">{verdictBadge(s.verdict, tr)}</td>
                     </tr>
                   );
                 })}
@@ -1012,8 +1130,13 @@ export const QuotasCostView: React.FC<Props> = ({
           </div>
 
           <div className={`mt-2.5 rounded-lg border px-3 py-2 text-[11px] leading-relaxed ${isDark ? 'border-slate-800 bg-slate-950/50 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
-            <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>账单与配置提示：</strong>
-            点击上方「设置月费与起止日期」可直接修改月费与有效周期；分段账单、赠金额度与续费计划可在配置文件中按模板补充。
+            <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>
+              {tr('账单与配置提示：', 'Billing note: ')}
+            </strong>
+            {tr(
+              '点击上方「设置月费与起止日期」可直接修改月费与有效周期；分段账单、赠金额度与续费计划可在配置文件中按模板补充。',
+              'Use "Edit Plans & Dates" above to update fees and active dates. Tiered billing periods, promo credits, and renewal plans can be added in your local config file.'
+            )}
           </div>
         </div>
       </div>
@@ -1021,17 +1144,21 @@ export const QuotasCostView: React.FC<Props> = ({
       {/* Section 2: Cost Trend & Account Breakdown */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <div className={`rounded-xl border p-4 xl:col-span-2 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold">
-              现金实付与等效 API 费用走势（{data.daily_granularity === 'weekly' ? '按周汇总' : '按天'}）
+              {tr('现金实付与等效 API 费用走势（{gran}）', 'Cash Spend vs. API Equiv. ({gran})', {
+                gran: data.daily_granularity === 'weekly' ? tr('按周汇总', 'Weekly') : tr('按天', 'Daily'),
+              })}
             </h3>
-            <span className="text-[11px] text-slate-400">柱状为实际现金支出，蓝线为按 API 单价折算金额</span>
+            <span className="text-[11px] text-slate-400">
+              {tr('柱状为实际现金支出，蓝线为按 API 单价折算金额', 'Bars: cash spend · Blue line: API-equivalent value')}
+            </span>
           </div>
           {costOption && <EChartBox option={costOption} height={265} />}
         </div>
 
         <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
-          <h3 className="mb-3 text-sm font-semibold">所选周期分账户明细</h3>
+          <h3 className="mb-3 text-sm font-semibold">{tr('所选周期分账户明细', 'Spend by Account')}</h3>
           <div className="max-h-[265px] space-y-2 overflow-y-auto pr-1 text-xs tabular-nums">
             {data.account_cost_breakdown.map((ac) => (
               <div
@@ -1048,13 +1175,13 @@ export const QuotasCostView: React.FC<Props> = ({
               >
                 <div className="flex items-center justify-between gap-2 font-medium">
                   <span className="flex min-w-0 items-center gap-1">
-                    <span className="truncate">{ac.display_name}</span>
+                    <span className="truncate">{localizeAccountName(ac.display_name, ac.account_id, lang)}</span>
                     {ac.console_url && /^https?:\/\//i.test(ac.console_url) && (
                       <a
                         href={ac.console_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        title={`打开平台控制台 / 登录管理 (${ac.console_url})`}
+                        title={tr('打开平台控制台 / 登录管理 ({url})', 'Open console ({url})', { url: ac.console_url })}
                         className={`shrink-0 transition ${isDark ? 'text-slate-500 hover:text-sky-300' : 'text-slate-400 hover:text-sky-600'}`}
                       >
                         <ExternalLink className="h-3 w-3" />
@@ -1062,21 +1189,30 @@ export const QuotasCostView: React.FC<Props> = ({
                     )}
                   </span>
                   {ac.is_subscription ? (
-                    <span className="shrink-0 text-sky-400" title="订阅包内等效 API 价值">
-                      等效 {fmtCost(ac.sub_shadow_usd ?? ac.cost_usd, currency, fx)}
+                    <span className="shrink-0 text-sky-400" title={tr('订阅包内等效 API 价值', 'Subscription API-equivalent value')}>
+                      {tr('等效 {amt}', 'Equiv. {amt}', { amt: fmtCost(ac.sub_shadow_usd ?? ac.cost_usd, currency, fx) })}
                     </span>
                   ) : (
-                    <span className="shrink-0 text-amber-400" title="API 实际支出">
-                      实付 {fmtCost(ac.api_cost_usd ?? ac.cost_usd, currency, fx)}
+                    <span className="shrink-0 text-amber-400" title={tr('API 实际支出', 'API cash spend')}>
+                      {tr('实付 {amt}', 'Cash {amt}', { amt: fmtCost(ac.api_cost_usd ?? ac.cost_usd, currency, fx) })}
                     </span>
                   )}
                 </div>
                 <div className="mt-1 flex justify-between text-[11px] text-slate-400">
-                  <span>{fmtTokens(ac.total_tokens)} · {ac.requests} 次</span>
+                  <span>
+                    {tr('{tok} · {n} 次', '{tok} · {n} reqs', {
+                      tok: fmtTokens(ac.total_tokens),
+                      n: ac.requests,
+                    })}
+                  </span>
                   {ac.is_subscription && (ac.fixed_sub_usd ?? 0) > 0 ? (
-                    <span className="text-violet-300">订阅分摊 {fmtCost(ac.fixed_sub_usd ?? 0, currency, fx)}</span>
+                    <span className="text-violet-300">
+                      {tr('订阅分摊 {amt}', 'Sub alloc. {amt}', { amt: fmtCost(ac.fixed_sub_usd ?? 0, currency, fx) })}
+                    </span>
                   ) : (
-                    <span className="text-emerald-400">缓存节省 {fmtCost(ac.cache_savings_usd, currency, fx)}</span>
+                    <span className="text-emerald-400">
+                      {tr('缓存节省 {amt}', 'Cache saved {amt}', { amt: fmtCost(ac.cache_savings_usd, currency, fx) })}
+                    </span>
                   )}
                 </div>
               </div>
@@ -1089,12 +1225,21 @@ export const QuotasCostView: React.FC<Props> = ({
       <div>
         <div className="mb-2.5 flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-semibold">全平台账户与剩余额度</h2>
-            <p className="text-xs text-slate-400">区分包月订阅与按量 API 账户，未公开上限的套餐仅展示实际用量</p>
+            <h2 className="text-sm font-semibold">{tr('全平台账户与剩余额度', 'All Accounts & Quotas')}</h2>
+            <p className="text-xs text-slate-400">
+              {tr(
+                '区分包月订阅与按量 API 账户，未公开上限的套餐仅展示实际用量',
+                'Separates subscriptions from API keys; uncapped plans show local usage only'
+              )}
+            </p>
           </div>
         </div>
-        <SortableQuotaGrid accounts={data.quotas} isDark={isDark} onCalibrate={onCalibrateQuota}
-          className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3" />
+        <SortableQuotaGrid
+          accounts={data.quotas}
+          isDark={isDark}
+          onCalibrate={onCalibrateQuota}
+          className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3"
+        />
       </div>
 
       {/* Section 4: Codex Historical Record Supplement (Isolated) */}
@@ -1104,18 +1249,23 @@ export const QuotasCostView: React.FC<Props> = ({
             <ArchiveRestore className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400" />
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold">Codex 早期历史记录补录</h3>
+                <h3 className="text-sm font-semibold">
+                  {tr('Codex 早期历史记录补录', 'Codex Historical Backfill')}
+                </h3>
                 <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
-                  独立统计
+                  {tr('独立统计', 'Isolated')}
                 </span>
                 {data.codex_state_backfill_enabled && (
                   <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                    自动同步已启用
+                    {tr('自动同步已启用', 'Auto-sync on')}
                   </span>
                 )}
               </div>
               <p className="mt-0.5 text-[11px] text-slate-400">
-                找回 Codex 已自动清理的早期对话用量（自动扣除分叉对话的重复计数），单独展示，不计入上方精确账单。
+                {tr(
+                  '找回 Codex 已自动清理的早期对话用量（自动扣除分叉对话的重复计数），单独展示，不计入上方精确账单。',
+                  'Recovers pruned early Codex thread totals (deducting forked prefixes) in a separate ledger excluded from main billing.'
+                )}
               </p>
             </div>
           </div>
@@ -1129,7 +1279,7 @@ export const QuotasCostView: React.FC<Props> = ({
                 isDark ? 'border-slate-700 bg-slate-950 hover:bg-slate-800' : 'border-slate-300 bg-white hover:bg-slate-50'
               }`}
             >
-              预览可补录记录
+              {tr('预览可补录记录', 'Preview')}
             </button>
             <button
               type="button"
@@ -1137,7 +1287,7 @@ export const QuotasCostView: React.FC<Props> = ({
               onClick={handleApplyBackfill}
               className="rounded-lg bg-indigo-600 px-2.5 py-1.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
             >
-              执行补录
+              {tr('执行补录', 'Apply Backfill')}
             </button>
             {(data.historical_backfill?.thread_count || 0) > 0 && (
               <button
@@ -1147,7 +1297,7 @@ export const QuotasCostView: React.FC<Props> = ({
                 className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2.5 py-1.5 text-rose-400 hover:bg-rose-500/25"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                清空补录
+                {tr('清空补录', 'Clear')}
               </button>
             )}
           </div>
@@ -1157,24 +1307,26 @@ export const QuotasCostView: React.FC<Props> = ({
 
         <div className={`mt-3 grid grid-cols-2 gap-2.5 rounded-lg border p-3 text-xs tabular-nums sm:grid-cols-4 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
           <div>
-            <div className="text-[10px] text-slate-400">已补录对话</div>
+            <div className="text-[10px] text-slate-400">{tr('已补录对话', 'Backfilled Threads')}</div>
             <div className="mt-0.5 font-bold">
-              {data.historical_backfill?.thread_count || 0} 条
+              {tr('{n} 条', '{n}', { n: data.historical_backfill?.thread_count || 0 })}
               {(data.historical_backfill?.fork_adjusted_threads || 0) > 0 && (
                 <span className="ml-1 text-[10px] font-normal text-amber-400">
-                  (含 {data.historical_backfill?.fork_adjusted_threads} 条已去重)
+                  {tr('(含 {n} 条已去重)', '({n} deduped)', {
+                    n: data.historical_backfill?.fork_adjusted_threads ?? 0,
+                  })}
                 </span>
               )}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-slate-400">原始记录合计</div>
+            <div className="text-[10px] text-slate-400">{tr('原始记录合计', 'Raw Total')}</div>
             <div className="mt-0.5 font-semibold text-slate-300">
               {fmtTokens(data.historical_backfill?.raw_tokens_used || 0)}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-slate-400">扣除重复计数</div>
+            <div className="text-[10px] text-slate-400">{tr('扣除重复计数', 'Deduped Prefix')}</div>
             <div className="mt-0.5 font-semibold text-amber-400">
               {(data.historical_backfill?.deducted_inherited_tokens || 0) > 0
                 ? `-${fmtTokens(data.historical_backfill?.deducted_inherited_tokens || 0)}`
@@ -1182,7 +1334,7 @@ export const QuotasCostView: React.FC<Props> = ({
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-slate-400">净增用量与估价</div>
+            <div className="text-[10px] text-slate-400">{tr('净增用量与估价', 'Net Added & Est.')}</div>
             <div className="mt-0.5 font-bold text-indigo-300">
               {fmtTokens(data.historical_backfill?.effective_tokens || 0)} ·{' '}
               {fmtCost(data.historical_backfill?.estimated_cost_usd || 0, currency, fx)}
@@ -1200,15 +1352,23 @@ export const QuotasCostView: React.FC<Props> = ({
               <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
                 <span>
                   {activePreview
-                    ? `预览结果：共 ${activePreview.eligible_threads} 条可补录对话（扣除重复 ${fmtTokens(activePreview.deducted_inherited_tokens)}，净增 ${fmtTokens(activePreview.effective_tokens)}）`
-                    : `已保存 ${rows.length} 条补录明细`}
+                    ? tr(
+                        '预览结果：共 {n} 条可补录对话（扣除重复 {ded}，净增 {net}）',
+                        'Preview: {n} eligible threads (-{ded} deduped, {net} net)',
+                        {
+                          n: activePreview.eligible_threads,
+                          ded: fmtTokens(activePreview.deducted_inherited_tokens),
+                          net: fmtTokens(activePreview.effective_tokens),
+                        }
+                      )
+                    : tr('已保存 {n} 条补录明细', '{n} saved backfill records', { n: rows.length })}
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowBackfillRows((v) => !v)}
                   className="text-indigo-400 hover:underline"
                 >
-                  {showBackfillRows ? '收起明细' : '展开明细'}
+                  {showBackfillRows ? tr('收起明细', 'Hide rows') : tr('展开明细', 'Show rows')}
                 </button>
               </div>
               {showBackfillRows && (
@@ -1216,12 +1376,12 @@ export const QuotasCostView: React.FC<Props> = ({
                   <table className="w-full text-left">
                     <thead className={`border-b text-[11px] ${isDark ? 'border-slate-800 bg-slate-950/80 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
                       <tr>
-                        <th className="py-1.5 px-2.5">对话标题 / 项目</th>
-                        <th className="py-1.5 px-2">模型</th>
-                        <th className="py-1.5 px-2 text-right">原始用量</th>
-                        <th className="py-1.5 px-2 text-right">扣除重复</th>
-                        <th className="py-1.5 px-2 text-right">净增用量</th>
-                        <th className="py-1.5 px-2.5 text-right">估算价值</th>
+                        <th className="py-1.5 px-2.5">{tr('对话标题 / 项目', 'Thread / Project')}</th>
+                        <th className="py-1.5 px-2">{tr('模型', 'Model')}</th>
+                        <th className="py-1.5 px-2 text-right">{tr('原始用量', 'Raw')}</th>
+                        <th className="py-1.5 px-2 text-right">{tr('扣除重复', 'Deduped')}</th>
+                        <th className="py-1.5 px-2 text-right">{tr('净增用量', 'Net')}</th>
+                        <th className="py-1.5 px-2.5 text-right">{tr('估算价值', 'Est. Value')}</th>
                       </tr>
                     </thead>
                     <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
@@ -1230,10 +1390,12 @@ export const QuotasCostView: React.FC<Props> = ({
                           <td className="max-w-[260px] py-1.5 px-2.5">
                             <div className="truncate font-medium" title={it.title}>{it.title}</div>
                             <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
-                              <span>{it.project_name}</span>
+                              <span>{localizeProjectName(it.project_name, lang)}</span>
                               <span>· {it.local_date || it.updated_at.slice(0, 10)}</span>
                               {it.is_fork_adjusted && (
-                                <span className="rounded bg-amber-500/15 px-1 text-amber-300">已去重</span>
+                                <span className="rounded bg-amber-500/15 px-1 text-amber-300">
+                                  {tr('已去重', 'Deduped')}
+                                </span>
                               )}
                             </div>
                           </td>
@@ -1262,11 +1424,18 @@ export const QuotasCostView: React.FC<Props> = ({
         <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-800 bg-slate-900/80' : 'border-slate-200 bg-white'}`}>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold">自定义模型单价表（每百万 Token，支持配置错峰费率）</h3>
-              <p className="text-xs text-slate-400">保存后立即生效并重新计算历史费用</p>
+              <h3 className="text-sm font-semibold">
+                {tr(
+                  '自定义模型单价表（每百万 Token，支持配置错峰费率）',
+                  'Custom Model Rate Card (per 1M tokens, supports off-peak tiers)'
+                )}
+              </h3>
+              <p className="text-xs text-slate-400">
+                {tr('保存后立即生效并重新计算历史费用', 'Applies immediately and recomputes historical costs')}
+              </p>
             </div>
             <div className="flex items-center gap-2 text-xs">
-              <label className="text-slate-400">汇率 CNY/USD:</label>
+              <label className="text-slate-400">{tr('汇率 CNY/USD:', 'FX CNY/USD:')}</label>
               <input
                 type="number"
                 step="0.01"
@@ -1280,7 +1449,7 @@ export const QuotasCostView: React.FC<Props> = ({
                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500"
               >
                 <Save className="h-3.5 w-3.5" />
-                保存并重算
+                {tr('保存并重算', 'Save & Recompute')}
               </button>
             </div>
           </div>

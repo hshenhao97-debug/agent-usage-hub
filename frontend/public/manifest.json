@@ -1,6 +1,6 @@
 {
-  "name": "Agent Usage Hub · 多 Agent 实时用量看板",
-  "short_name": "Agent看板",
+  "name": "Agent Usage Hub",
+  "short_name": "Usage Hub",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0b0f17",

@@ -21,6 +21,12 @@ import {
   fmtTokens,
   provenanceStatusMeta,
 } from '../format';
+import { useI18n } from '../i18n';
+import {
+  localizeAccountName,
+  localizeDiagnosticDimension,
+  localizeDiagnosticFinding,
+} from '../i18n/backendText';
 import { OverviewResponse, QuotaAccount } from '../types';
 import { ChartOption, EChartBox } from '../components/EChartBox';
 import { HeatmapGrid } from '../components/HeatmapGrid';
@@ -44,10 +50,14 @@ interface Props {
 }
 
 const MiniSparkline: React.FC<{ values: number[]; color: string }> = ({ values, color }) => {
+  const { tr } = useI18n();
   const pts = values.length ? values : [0];
   const max = Math.max(1, ...pts);
   return (
-    <div className="flex h-7 items-end gap-[2px]" title="当前周期活跃节奏分布">
+    <div
+      className="flex h-7 items-end gap-[2px]"
+      title={tr('当前周期活跃节奏分布', 'Activity distribution across period')}
+    >
       {pts.map((v, i) => {
         const h = v > 0 ? Math.max(14, Math.round((v / max) * 100)) : 8;
         return (
@@ -82,6 +92,7 @@ export const OverviewView: React.FC<Props> = ({
   onOpenErrors,
   onOpenCostBreakdown,
 }) => {
+  const { lang, tr } = useI18n();
   const [chartDim, setChartDim] = useState<'agent' | 'model' | 'tokens' | 'overhead'>('agent');
   const [chartVisual, setChartVisual] = useState<'bar' | 'area' | 'cumulative'>('bar');
   const [overlayCost, setOverlayCost] = useState<boolean>(true);
@@ -127,7 +138,7 @@ export const OverviewView: React.FC<Props> = ({
 
     if (chartVisual === 'cumulative') {
       series.push({
-        name: '累计消耗 Token',
+        name: tr('累计消耗 Token', 'Cumulative Tokens'),
         type: 'line',
         smooth: 0.25,
         showSymbol: ts.buckets.length <= 24,
@@ -175,15 +186,15 @@ export const OverviewView: React.FC<Props> = ({
         });
       } else if (chartDim === 'tokens') {
         series.push(
-          { name: '缓存读取', ...common, itemStyle: { color: '#10b981' }, data: ts.by_token_bucket.cache_read || [] },
-          { name: '新增输入', ...common, itemStyle: { color: '#6366f1' }, data: ts.by_token_bucket.input_uncached || [] },
-          { name: '缓存写入', ...common, itemStyle: { color: '#f59e0b' }, data: ts.by_token_bucket.cache_write || [] },
-          { name: '输出', ...common, itemStyle: { color: '#06b6d4' }, data: ts.by_token_bucket.output_total || [] }
+          { name: tr('缓存读取', 'Cache Read'), ...common, itemStyle: { color: '#10b981' }, data: ts.by_token_bucket.cache_read || [] },
+          { name: tr('新增输入', 'Uncached Input'), ...common, itemStyle: { color: '#6366f1' }, data: ts.by_token_bucket.input_uncached || [] },
+          { name: tr('缓存写入', 'Cache Write'), ...common, itemStyle: { color: '#f59e0b' }, data: ts.by_token_bucket.cache_write || [] },
+          { name: tr('输出', 'Output'), ...common, itemStyle: { color: '#06b6d4' }, data: ts.by_token_bucket.output_total || [] }
         );
       } else {
         series.push(
-          { name: '主对话', ...common, itemStyle: { color: '#6366f1' }, data: ts.by_token_bucket.conversation || [] },
-          { name: '后台与子任务', ...common, itemStyle: { color: '#f43f5e' }, data: ts.by_token_bucket.overhead || [] }
+          { name: tr('主对话', 'Conversation'), ...common, itemStyle: { color: '#6366f1' }, data: ts.by_token_bucket.conversation || [] },
+          { name: tr('后台与子任务', 'Overhead & Subagents'), ...common, itemStyle: { color: '#f43f5e' }, data: ts.by_token_bucket.overhead || [] }
         );
       }
     }
@@ -193,7 +204,7 @@ export const OverviewView: React.FC<Props> = ({
       const equivArr = ts.all_api_equiv_usd || ts.cost_usd || [];
       series.push(
         {
-          name: `等效 API 价值(${sym})`,
+          name: tr('等效 API 价值({sym})', 'API Equiv. ({sym})', { sym }),
           type: 'line',
           yAxisIndex: 1,
           smooth: 0.25,
@@ -203,7 +214,7 @@ export const OverviewView: React.FC<Props> = ({
           data: equivArr.map((v) => Number((v * mul).toFixed(2))),
         },
         {
-          name: `实际现金支出(${sym})`,
+          name: tr('实际现金支出({sym})', 'Cash Spend ({sym})', { sym }),
           type: 'line',
           yAxisIndex: 1,
           smooth: 0.25,
@@ -250,7 +261,7 @@ export const OverviewView: React.FC<Props> = ({
       ],
       series,
     };
-  }, [data.timeseries, chartDim, chartVisual, overlayCost, currency, fx, isDark]);
+  }, [data.timeseries, chartDim, chartVisual, overlayCost, currency, fx, isDark, lang, tr]);
 
   // Companion Visual Donut Chart (right next to Hero Trend)
   const donutOption = useMemo<ChartOption>(() => {
@@ -258,7 +269,12 @@ export const OverviewView: React.FC<Props> = ({
     if (donutMode === 'agent') {
       items = data.agents
         .filter((a) => a.period_tokens > 0)
-        .map((a) => ({ name: a.display_name, value: a.period_tokens, color: agentColor(a.agent_id), rawId: a.agent_id }));
+        .map((a) => ({
+          name: localizeAccountName(a.display_name, a.agent_id, lang),
+          value: a.period_tokens,
+          color: agentColor(a.agent_id),
+          rawId: a.agent_id,
+        }));
     } else if (donutMode === 'model') {
       const palette = ['#6366f1', '#10b981', '#06b6d4', '#f59e0b', '#ec4899', '#a855f7', '#64748b'];
       items = data.top_models.slice(0, 7).map((m, idx) => ({
@@ -269,10 +285,10 @@ export const OverviewView: React.FC<Props> = ({
       }));
     } else if (donutMode === 'tokens') {
       items = [
-        { name: '缓存读取', value: kpi.cache_read, color: '#10b981' },
-        { name: '新增输入', value: kpi.input_uncached, color: '#6366f1' },
-        { name: '缓存写入', value: kpi.cache_write, color: '#f59e0b' },
-        { name: '输出 Token', value: kpi.output_total, color: '#06b6d4' },
+        { name: tr('缓存读取', 'Cache Read'), value: kpi.cache_read, color: '#10b981' },
+        { name: tr('新增输入', 'Uncached Input'), value: kpi.input_uncached, color: '#6366f1' },
+        { name: tr('缓存写入', 'Cache Write'), value: kpi.cache_write, color: '#f59e0b' },
+        { name: tr('输出 Token', 'Output Tokens'), value: kpi.output_total, color: '#06b6d4' },
       ].filter((x) => x.value > 0);
     } else {
       const colors: Record<string, string> = {
@@ -303,7 +319,9 @@ export const OverviewView: React.FC<Props> = ({
       },
       title: {
         text: fmtTokens(kpi.total_tokens),
-        subtext: `现金 ${fmtCost(kpi.total_cash_usd ?? kpi.api_cost_usd, currency, fx)}`,
+        subtext: tr('现金 {amt}', 'Cash {amt}', {
+          amt: fmtCost(kpi.total_cash_usd ?? kpi.api_cost_usd, currency, fx),
+        }),
         left: 'center',
         top: '36%',
         textStyle: { color: isDark ? '#f8fafc' : '#0f172a', fontSize: 18, fontWeight: 700 },
@@ -326,7 +344,7 @@ export const OverviewView: React.FC<Props> = ({
         },
       ],
     };
-  }, [data.agents, data.top_models, donutMode, kpi, currency, fx, isDark]);
+  }, [data.agents, data.top_models, donutMode, kpi, currency, fx, isDark, lang, tr]);
 
   const totForBar = Math.max(1, kpi.total_tokens);
   const pctIn = (kpi.input_uncached / totForBar) * 100;
@@ -336,10 +354,10 @@ export const OverviewView: React.FC<Props> = ({
 
   const granLabel =
     data.timeseries.granularity === 'hourly'
-      ? '按小时'
+      ? tr('按小时', 'Hourly')
       : data.timeseries.granularity === 'weekly'
-      ? '按周汇总'
-      : '按天';
+      ? tr('按周汇总', 'Weekly')
+      : tr('按天', 'Daily');
 
   const scoreColor =
     (diag?.health_score ?? 100) >= 85
@@ -348,26 +366,33 @@ export const OverviewView: React.FC<Props> = ({
       ? 'text-amber-400'
       : 'text-rose-400';
 
+  const dateRangeLabel =
+    data.range.start_date === data.range.end_date
+      ? data.range.start_date
+      : `${data.range.start_date} ~ ${data.range.end_date}`;
+
   return (
     <div className="space-y-5">
       {/* Row 1: 5 High-Density KPI Capsules */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <div className={`rounded-xl border p-3.5 ${isDark ? 'border-slate-800 bg-slate-900/75' : 'border-slate-200 bg-white'}`}>
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>当前运行</span>
+            <span>{tr('当前运行', 'Active Now')}</span>
             <Activity className={`h-4 w-4 ${kpi.running_tasks > 0 ? 'text-emerald-400 animate-pulse' : 'text-slate-500'}`} />
           </div>
           <div className="mt-1.5 flex items-baseline gap-2 tabular-nums">
             <span className={`text-2xl font-bold ${kpi.running_tasks > 0 ? 'text-emerald-400' : ''}`}>
               {kpi.running_tasks}
             </span>
-            <span className="text-xs text-slate-400">运行中 · {kpi.running_agents} 个助手</span>
+            <span className="text-xs text-slate-400">
+              {tr('运行中 · {n} 个助手', 'running · {n} agents', { n: kpi.running_agents })}
+            </span>
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 tabular-nums">
             <span>
-              请求 {kpi.requests.toLocaleString()}
+              {tr('请求 {n}', 'Reqs {n}', { n: kpi.requests.toLocaleString() })}
               {typeof kpi.active_duration_ms === 'number' && kpi.active_duration_ms > 0
-                ? ` · 专注 ${fmtActiveDuration(kpi.active_duration_ms)}`
+                ? tr(' · 专注 {dur}', ' · Focus {dur}', { dur: fmtActiveDuration(kpi.active_duration_ms) })
                 : ''}
             </span>
             {kpi.errors > 0 ? (
@@ -375,18 +400,18 @@ export const OverviewView: React.FC<Props> = ({
                 type="button"
                 onClick={() => onOpenErrors?.()}
                 className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 font-medium text-rose-400 transition hover:bg-rose-500/25"
-                title="查看报错与中断明细及关联任务"
+                title={tr('查看报错与中断明细及关联任务', 'Inspect errors, aborts, and linked tasks')}
               >
-                请求异常 {kpi.errors.toLocaleString()} · 明细
+                {tr('请求异常 {n} · 明细', '{n} errors · Details', { n: kpi.errors.toLocaleString() })}
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => onOpenErrors?.()}
                 className="text-emerald-500/80 hover:underline"
-                title="查看异常记录"
+                title={tr('查看异常记录', 'View error log')}
               >
-                0 异常
+                {tr('0 异常', '0 errors')}
               </button>
             )}
           </div>
@@ -394,7 +419,7 @@ export const OverviewView: React.FC<Props> = ({
 
         <div className={`rounded-xl border p-3.5 ${isDark ? 'border-slate-800 bg-slate-900/75' : 'border-slate-200 bg-white'}`}>
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>实际消耗 Token</span>
+            <span>{tr('实际消耗 Token', 'Tokens Used')}</span>
             <Zap className="h-4 w-4 text-indigo-400" />
           </div>
           <div className="mt-1.5 text-2xl font-bold tabular-nums" title={fmtExact(kpi.total_tokens)}>
@@ -407,29 +432,30 @@ export const OverviewView: React.FC<Props> = ({
             <div className="bg-cyan-400" style={{ width: `${pctOut}%` }} />
           </div>
           <div className="mt-1.5 flex flex-wrap gap-x-2 text-[10px] text-slate-400 tabular-nums">
-            <span className="text-indigo-300">入 {fmtTokens(kpi.input_uncached)}</span>
-            <span className="text-emerald-400">缓 {fmtTokens(kpi.cache_read)}</span>
-            <span className="text-cyan-400">出 {fmtTokens(kpi.output_total)}</span>
+            <span className="text-indigo-300">{tr('入 {v}', 'In {v}', { v: fmtTokens(kpi.input_uncached) })}</span>
+            <span className="text-emerald-400">{tr('缓 {v}', 'Cache {v}', { v: fmtTokens(kpi.cache_read) })}</span>
+            <span className="text-cyan-400">{tr('出 {v}', 'Out {v}', { v: fmtTokens(kpi.output_total) })}</span>
           </div>
         </div>
 
         <div className={`rounded-xl border p-3.5 ${isDark ? 'border-slate-800 bg-slate-900/75' : 'border-slate-200 bg-white'}`}>
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>缓存命中率</span>
+            <span>{tr('缓存命中率', 'Cache Hit Rate')}</span>
             <ShieldCheck className="h-4 w-4 text-emerald-400" />
           </div>
           <div className="mt-1.5 flex items-baseline gap-2 tabular-nums">
             <span className="text-2xl font-bold text-emerald-400">{kpi.cache_hit_rate}%</span>
-            <span className="text-xs text-slate-400">缓存复用</span>
+            <span className="text-xs text-slate-400">{tr('缓存复用', 'reuse')}</span>
           </div>
           <div className="mt-2 text-[11px] text-slate-400 tabular-nums">
-            缓存节省 <span className="font-medium text-emerald-400">{fmtCost(kpi.cache_savings_usd, currency, fx)}</span>
+            {tr('缓存节省 ', 'Saved ')}
+            <span className="font-medium text-emerald-400">{fmtCost(kpi.cache_savings_usd, currency, fx)}</span>
           </div>
         </div>
 
         <div className={`rounded-xl border p-3.5 ${isDark ? 'border-slate-800 bg-slate-900/75' : 'border-slate-200 bg-white'}`}>
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>非主对话占比</span>
+            <span>{tr('非主对话占比', 'Overhead Ratio')}</span>
             <Layers className="h-4 w-4 text-rose-400" />
           </div>
           <div className="mt-1.5 flex items-baseline gap-2 tabular-nums">
@@ -444,7 +470,7 @@ export const OverviewView: React.FC<Props> = ({
                 </span>
               ) : null
             )}
-            {kpi.overhead_tokens === 0 && <span>全为主对话</span>}
+            {kpi.overhead_tokens === 0 && <span>{tr('全为主对话', 'All conversation')}</span>}
           </div>
         </div>
 
@@ -463,12 +489,15 @@ export const OverviewView: React.FC<Props> = ({
           className={`col-span-2 rounded-xl border p-3.5 transition lg:col-span-1 ${
             onOpenCostBreakdown || onOpenQuotas ? 'cursor-pointer hover:border-sky-500/50' : ''
           } ${isDark ? 'border-sky-500/30 bg-slate-900/75' : 'border-sky-200 bg-white'}`}
-          title="查看等效 API 价值、独立 API 实付、订阅赠金抵扣与包月订阅分摊明细"
+          title={tr(
+            '查看等效 API 价值、独立 API 实付、订阅赠金抵扣与包月订阅分摊明细',
+            'View API-equivalent value, API cash spend, promo credits, and subscription allocation'
+          )}
         >
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>等效 API 总价值</span>
+            <span>{tr('等效 API 总价值', 'API Equiv. Value')}</span>
             <span className="inline-flex items-center gap-1 text-[10px] font-medium text-sky-400">
-              明细
+              {tr('明细', 'Details')}
               <Flame className="h-3.5 w-3.5 text-sky-400" />
             </span>
           </div>
@@ -478,7 +507,7 @@ export const OverviewView: React.FC<Props> = ({
             </span>
             {costAnalysis?.overall_sub_roi_multiple !== null && costAnalysis?.overall_sub_roi_multiple !== undefined && (
               <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
-                {costAnalysis.overall_sub_roi_multiple}x 回报
+                {tr('{n}x 回报', '{n}x ROI', { n: costAnalysis.overall_sub_roi_multiple })}
               </span>
             )}
           </div>
@@ -489,9 +518,9 @@ export const OverviewView: React.FC<Props> = ({
             const indep = Math.max(0, kpi.api_cost_usd || 0);
             return (
               <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                <div className="bg-sky-400" style={{ width: `${(subDir / allEq) * 100}%` }} title="订阅包内等效 API" />
-                <div className="bg-teal-400" style={{ width: `${(cred / allEq) * 100}%` }} title="订阅赠金抵扣" />
-                <div className="bg-amber-500" style={{ width: `${(indep / allEq) * 100}%` }} title="按量 API 实际支出" />
+                <div className="bg-sky-400" style={{ width: `${(subDir / allEq) * 100}%` }} title={tr('订阅包内等效 API', 'Subscription API equiv.')} />
+                <div className="bg-teal-400" style={{ width: `${(cred / allEq) * 100}%` }} title={tr('订阅赠金抵扣', 'Promo credit covered')} />
+                <div className="bg-amber-500" style={{ width: `${(indep / allEq) * 100}%` }} title={tr('按量 API 实际支出', 'API cash spend')} />
               </div>
             );
           })()}
@@ -503,11 +532,13 @@ export const OverviewView: React.FC<Props> = ({
                 onOpenCostBreakdown ? onOpenCostBreakdown('subscription') : onOpenQuotas?.();
               }}
               className="rounded px-1 py-0.5 text-left text-violet-300 transition hover:bg-violet-500/20"
-              title="实际现金总支出（包月订阅分摊 + 按量 API 实付）"
+              title={tr('实际现金总支出（包月订阅分摊 + 按量 API 实付）', 'Total cash spend (subscription alloc. + API pay-as-you-go)')}
             >
-              实付 {fmtCost(kpi.total_cash_usd ?? kpi.api_cost_usd, currency, fx)}（订阅{' '}
-              {fmtCost(kpi.fixed_subscription_usd ?? 0, currency, fx)} + API{' '}
-              {fmtCost(kpi.api_cost_usd, currency, fx)}）
+              {tr('实付 {cash}（订阅 {sub} + API {api}）', 'Cash {cash} (Sub {sub} + API {api})', {
+                cash: fmtCost(kpi.total_cash_usd ?? kpi.api_cost_usd, currency, fx),
+                sub: fmtCost(kpi.fixed_subscription_usd ?? 0, currency, fx),
+                api: fmtCost(kpi.api_cost_usd, currency, fx),
+              })}
             </button>
             {(kpi.api_credit_covered_usd || 0) > 0 && (
               <button
@@ -517,9 +548,14 @@ export const OverviewView: React.FC<Props> = ({
                   onOpenCostBreakdown?.('credit');
                 }}
                 className="rounded bg-teal-500/15 px-1.5 py-0.5 font-medium text-teal-300 transition hover:bg-teal-500/25"
-                title="订阅附赠 API 额度抵扣（不计入实付现金，点击查看明细）"
+                title={tr(
+                  '订阅附赠 API 额度抵扣（不计入实付现金，点击查看明细）',
+                  'Promo API credit covered (excluded from cash spend; click for details)'
+                )}
               >
-                赠金抵扣 {fmtCost(kpi.api_credit_covered_usd || 0, currency, fx)}
+                {tr('赠金抵扣 {amt}', 'Credit {amt}', {
+                  amt: fmtCost(kpi.api_credit_covered_usd || 0, currency, fx),
+                })}
               </button>
             )}
             {(() => {
@@ -527,9 +563,15 @@ export const OverviewView: React.FC<Props> = ({
               return pm && (kpi.cost_provenance?.fallback_share_pct ?? 0) > 0 ? (
                 <span
                   className={`rounded px-1 py-0.5 text-[10px] ${pm.cls}`}
-                  title={`其中 ${kpi.cost_provenance!.fallback_share_pct.toFixed(1)}% 因模型未配置单价，暂按默认费率估算`}
+                  title={tr(
+                    '其中 {pct}% 因模型未配置单价，暂按默认费率估算',
+                    '{pct}% estimated using default fallback rates (unpriced model)',
+                    { pct: kpi.cost_provenance!.fallback_share_pct.toFixed(1) }
+                  )}
                 >
-                  含默认估价 {kpi.cost_provenance!.fallback_share_pct.toFixed(0)}%
+                  {tr('含默认估价 {pct}%', 'Est. {pct}%', {
+                    pct: kpi.cost_provenance!.fallback_share_pct.toFixed(0),
+                  })}
                 </span>
               ) : null;
             })()}
@@ -543,17 +585,23 @@ export const OverviewView: React.FC<Props> = ({
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold tracking-tight">
-                用量与费用趋势（{granLabel} · {data.range.start_date === data.range.end_date ? data.range.start_date : `${data.range.start_date} ~ ${data.range.end_date}`}）
+                {tr('用量与费用趋势（{gran} · {range}）', 'Usage & Cost Trend ({gran} · {range})', {
+                  gran: granLabel,
+                  range: dateRangeLabel,
+                })}
               </h2>
               <p className="text-[11px] text-slate-400">
-                蓝线为按 API 单价折算价值，紫虚线为实际现金支出
+                {tr(
+                  '蓝线为按 API 单价折算价值，紫虚线为实际现金支出',
+                  'Blue: API-equivalent value · Dashed purple: cash spend'
+                )}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1 text-[11px]">
               {([
-                ['bar', '柱图'],
-                ['area', '面积'],
-                ['cumulative', '累计曲线'],
+                ['bar', tr('柱图', 'Bar')],
+                ['area', tr('面积', 'Area')],
+                ['cumulative', tr('累计曲线', 'Cumulative')],
               ] as const).map(([v, lbl]) => (
                 <button
                   key={v}
@@ -574,10 +622,10 @@ export const OverviewView: React.FC<Props> = ({
                 <>
                   <span className="mx-0.5 text-slate-600">|</span>
                   {([
-                    ['agent', '助手'],
-                    ['model', '模型'],
-                    ['tokens', '构成'],
-                    ['overhead', '开销'],
+                    ['agent', tr('助手', 'Agent')],
+                    ['model', tr('模型', 'Model')],
+                    ['tokens', tr('构成', 'Buckets')],
+                    ['overhead', tr('开销', 'Overhead')],
                   ] as const).map(([k, lbl]) => (
                     <button
                       key={k}
@@ -605,7 +653,7 @@ export const OverviewView: React.FC<Props> = ({
                         : 'bg-slate-100 text-slate-500'
                     }`}
                   >
-                    费用线
+                    {tr('费用线', 'Cost')}
                   </button>
                 </>
               )}
@@ -617,13 +665,13 @@ export const OverviewView: React.FC<Props> = ({
         {/* Companion Donut Breakdown */}
         <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-800 bg-slate-900/75' : 'border-slate-200 bg-white'}`}>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
-            <h2 className="text-sm font-bold tracking-tight">结构占比图</h2>
+            <h2 className="text-sm font-bold tracking-tight">{tr('结构占比图', 'Breakdown')}</h2>
             <div className="flex gap-1 text-[11px]">
               {([
-                ['agent', '助手'],
-                ['model', '模型'],
-                ['tokens', 'Token'],
-                ['overhead', '开销'],
+                ['agent', tr('助手', 'Agent')],
+                ['model', tr('模型', 'Model')],
+                ['tokens', tr('Token', 'Tokens')],
+                ['overhead', tr('开销', 'Overhead')],
               ] as const).map(([k, lbl]) => (
                 <button
                   key={k}
@@ -657,7 +705,7 @@ export const OverviewView: React.FC<Props> = ({
       <div>
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold tracking-tight">各助手运行状态</h2>
+            <h2 className="text-sm font-semibold tracking-tight">{tr('各助手运行状态', 'Agent Activity')}</h2>
             {(hiddenInactiveCount > 0 || showInactiveAgents) && (
               <button
                 type="button"
@@ -667,19 +715,21 @@ export const OverviewView: React.FC<Props> = ({
                 }`}
               >
                 {showInactiveAgents
-                  ? '收起无用量助手'
-                  : `已收起 ${hiddenInactiveCount} 个未启用或无用量的助手 · 展开`}
+                  ? tr('收起无用量助手', 'Hide idle')
+                  : tr('已收起 {n} 个未启用或无用量的助手 · 展开', '{n} inactive hidden · Show', {
+                      n: hiddenInactiveCount,
+                    })}
               </button>
             )}
           </div>
           <div className="flex items-center gap-2 text-[11px] text-slate-400">
             <span className="inline-flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-amber-400" />
-              API 实付
+              {tr('API 实付', 'API Cash')}
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="h-2 w-2 rounded-full border border-dashed border-sky-400 bg-sky-400/25" />
-              订阅折算价值
+              {tr('订阅折算价值', 'Sub Equiv.')}
             </span>
           </div>
         </div>
@@ -712,14 +762,18 @@ export const OverviewView: React.FC<Props> = ({
                         boxShadow: isRun ? '0 0 8px #34d399' : 'none',
                       }}
                     />
-                    <span className="text-base font-bold">{ag.display_name}</span>
+                    <span className="text-base font-bold">
+                      {localizeAccountName(ag.display_name, ag.agent_id, lang)}
+                    </span>
                     {isRun ? (
                       <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
-                        {ag.running_task_count > 1 ? `${ag.running_task_count} 并行` : '运行中'}
+                        {ag.running_task_count > 1
+                          ? tr('{n} 并行', '{n} live', { n: ag.running_task_count })
+                          : tr('运行中', 'Running')}
                       </span>
                     ) : (
                       <span className={`rounded px-1.5 py-0.5 text-[10px] ${isDark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500'}`}>
-                        空闲
+                        {tr('空闲', 'Idle')}
                       </span>
                     )}
                   </div>
@@ -742,11 +796,11 @@ export const OverviewView: React.FC<Props> = ({
                   }}
                 >
                   <div className="flex items-center justify-between text-[11px] text-slate-400">
-                    <span>{isRun ? '当前执行任务' : '最近任务'}</span>
+                    <span>{isRun ? tr('当前执行任务', 'Active Task') : tr('最近任务', 'Latest Task')}</span>
                     <span className="tabular-nums">{ct ? fmtRelativeAgo(ct.last_active_at) : '—'}</span>
                   </div>
                   <div className="mt-1 truncate text-xs font-medium" title={ct?.title}>
-                    {ct ? ct.title : '暂无活动记录'}
+                    {ct ? ct.title : tr('暂无活动记录', 'No activity yet')}
                   </div>
                   {ct && (
                     <>
@@ -769,11 +823,12 @@ export const OverviewView: React.FC<Props> = ({
                       <div className="mt-2 space-y-1 text-[11px] tabular-nums">
                         <div className="flex items-center justify-between">
                           <span className="text-slate-400">
-                            本任务 <strong className={isDark ? 'text-slate-100' : 'text-slate-900'}>{fmtTokens(ct.task_tokens)}</strong>
+                            {tr('本任务 ', 'Task ')}
+                            <strong className={isDark ? 'text-slate-100' : 'text-slate-900'}>{fmtTokens(ct.task_tokens)}</strong>
                           </span>
                           {ct.context_fill_pct !== null && (
                             <span className={ct.context_fill_pct >= 75 ? 'text-amber-400' : 'text-slate-500'}>
-                              上下文 {ct.context_fill_pct}%
+                              {tr('上下文 {pct}%', 'Ctx {pct}%', { pct: ct.context_fill_pct })}
                             </span>
                           )}
                         </div>
@@ -792,7 +847,18 @@ export const OverviewView: React.FC<Props> = ({
 
                 {/* 5-bucket bar for this Agent */}
                 {tb && ag.period_tokens > 0 && (
-                  <div className="mt-2.5 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800/80" title={`缓存读 ${fmtTokens(tb.cache_read)} · 新输入 ${fmtTokens(tb.input_uncached)} · 输出 ${fmtTokens(tb.output_total)}`}>
+                  <div
+                    className="mt-2.5 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800/80"
+                    title={tr(
+                      '缓存读 {cr} · 新输入 {in} · 输出 {out}',
+                      'Cache {cr} · Input {in} · Output {out}',
+                      {
+                        cr: fmtTokens(tb.cache_read),
+                        in: fmtTokens(tb.input_uncached),
+                        out: fmtTokens(tb.output_total),
+                      }
+                    )}
+                  >
                     <div className="bg-emerald-500" style={{ width: `${(tb.cache_read / tbTot) * 100}%` }} />
                     <div className="bg-indigo-500" style={{ width: `${(tb.input_uncached / tbTot) * 100}%` }} />
                     <div className="bg-amber-500" style={{ width: `${(tb.cache_write / tbTot) * 100}%` }} />
@@ -804,24 +870,33 @@ export const OverviewView: React.FC<Props> = ({
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {ag.model_pools.map((mp) => {
                       const isThirdParty = mp.pool === 'Claude' || mp.pool.includes('Claude') || mp.pool.includes('第三方');
+                      const poolLabel = localizeAccountName(mp.pool, undefined, lang);
                       return (
-                      <span
-                        key={mp.pool}
-                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
-                          isThirdParty
-                            ? 'bg-[#d97757]/20 text-[#f0a58a]'
-                            : isDark
-                            ? 'bg-indigo-500/15 text-indigo-300'
-                            : 'bg-indigo-50 text-indigo-700'
-                        }`}
-                        title={`${mp.pool} 模型池：${mp.requests} 次请求 · 等效 ${fmtCost(mp.cost_usd, currency, fx)}`}
-                      >
                         <span
-                          className="h-1.5 w-1.5 rounded-full"
-                          style={{ backgroundColor: isThirdParty ? '#d97757' : '#6366f1' }}
-                        />
-                        {mp.pool} {fmtTokens(mp.tokens)} ({mp.share_pct}%)
-                      </span>
+                          key={mp.pool}
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
+                            isThirdParty
+                              ? 'bg-[#d97757]/20 text-[#f0a58a]'
+                              : isDark
+                              ? 'bg-indigo-500/15 text-indigo-300'
+                              : 'bg-indigo-50 text-indigo-700'
+                          }`}
+                          title={tr(
+                            '{pool} 模型池：{reqs} 次请求 · 等效 {cost}',
+                            '{pool} pool: {reqs} reqs · equiv. {cost}',
+                            {
+                              pool: poolLabel,
+                              reqs: mp.requests,
+                              cost: fmtCost(mp.cost_usd, currency, fx),
+                            }
+                          )}
+                        >
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: isThirdParty ? '#d97757' : '#6366f1' }}
+                          />
+                          {poolLabel} {fmtTokens(mp.tokens)} ({mp.share_pct}%)
+                        </span>
                       );
                     })}
                   </div>
@@ -844,28 +919,34 @@ export const OverviewView: React.FC<Props> = ({
 
                 <div className={`mt-3 grid grid-cols-2 gap-2 border-t pt-2.5 text-xs tabular-nums ${isDark ? 'border-slate-800/80' : 'border-slate-100'}`}>
                   <div>
-                    <div className="text-[10px] text-slate-500">今日累计</div>
+                    <div className="text-[10px] text-slate-500">{tr('今日累计', 'Today')}</div>
                     <div className="font-semibold">{fmtTokens(ag.today_tokens)}</div>
                   </div>
                   <div className="text-right">
                     <div className="text-[10px] text-slate-500">
-                      所选周期 · 命中 {ag.cache_hit_rate}%
+                      {tr('所选周期 · 命中 {pct}%', 'Period · {pct}% hit', { pct: ag.cache_hit_rate })}
                     </div>
                     <div className="font-semibold">
                       <span>{fmtTokens(ag.period_tokens)}</span>
                       {' · '}
                       {ag.billing_type === 'api' ? (
-                        <span className="text-amber-400" title="按量 API 实际现金支出">
+                        <span className="text-amber-400" title={tr('按量 API 实际现金支出', 'API cash spend')}>
                           {fmtCost(ag.period_api_cost_usd ?? ag.period_cost_usd, currency, fx)}
                         </span>
                       ) : ag.billing_type === 'mixed' ? (
-                        <span title="橙=API实付 / 蓝=订阅等效">
+                        <span title={tr('橙=API实付 / 蓝=订阅等效', 'Amber: API cash · Blue: Sub equiv.')}>
                           <span className="text-amber-400">{fmtCost(ag.period_api_cost_usd ?? 0, currency, fx)}</span>
                           <span className="text-slate-500">+</span>
                           <span className="text-sky-400">{fmtCost(ag.period_sub_equiv_usd ?? 0, currency, fx)}</span>
                         </span>
                       ) : (
-                        <span className="text-sky-400" title="订阅包内等效 API 价值（非额外现金支出）">
+                        <span
+                          className="text-sky-400"
+                          title={tr(
+                            '订阅包内等效 API 价值（非额外现金支出）',
+                            'Subscription API-equivalent value (non-cash)'
+                          )}
+                        >
                           ~{fmtCost(ag.period_sub_equiv_usd ?? ag.period_cost_usd, currency, fx)}
                         </span>
                       )}
@@ -882,25 +963,27 @@ export const OverviewView: React.FC<Props> = ({
       {diag && (
         <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-800 bg-slate-900/75' : 'border-slate-200 bg-white'}`}>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <HeartPulse className="h-4 w-4 text-rose-400" />
-              <h2 className="text-sm font-bold tracking-tight">用量体检</h2>
+              <h2 className="text-sm font-bold tracking-tight">{tr('用量体检', 'Usage Health')}</h2>
               <span className={`rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${isDark ? 'bg-slate-800' : 'bg-slate-100'} ${scoreColor}`}>
-                {diag.health_score} 分 · {diag.grade} 级
+                {tr('{s} 分 · {g} 级', '{s} pts · Grade {g}', { s: diag.health_score, g: diag.grade })}
               </span>
               {diag.summary.critical_count > 0 && (
                 <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[11px] font-medium text-rose-400">
-                  {diag.summary.critical_count} 项高危
+                  {tr('{n} 项高危', '{n} critical', { n: diag.summary.critical_count })}
                 </span>
               )}
               {diag.summary.warning_count > 0 && (
                 <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-medium text-amber-300">
-                  {diag.summary.warning_count} 项警告
+                  {tr('{n} 项警告', '{n} warnings', { n: diag.summary.warning_count })}
                 </span>
               )}
               {diag.summary.potential_savings_usd > 0 && (
                 <span className="text-xs text-emerald-400 tabular-nums">
-                  预计可节省 {fmtCost(diag.summary.potential_savings_usd, currency, fx)}
+                  {tr('预计可节省 {amt}', 'Est. savings {amt}', {
+                    amt: fmtCost(diag.summary.potential_savings_usd, currency, fx),
+                  })}
                 </span>
               )}
             </div>
@@ -909,7 +992,7 @@ export const OverviewView: React.FC<Props> = ({
               onClick={onOpenDiagnostics}
               className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
             >
-              查看全部诊断 →
+              {tr('查看全部诊断 →', 'Full Diagnostics →')}
             </button>
           </div>
 
@@ -919,7 +1002,7 @@ export const OverviewView: React.FC<Props> = ({
               {diag.radar_scores.map((r) => (
                 <div key={r.name} className="space-y-1 text-xs">
                   <div className="flex justify-between tabular-nums">
-                    <span className="text-slate-400">{r.name}</span>
+                    <span className="text-slate-400">{localizeDiagnosticDimension(r.name, lang)}</span>
                     <span className={`font-semibold ${r.score >= 85 ? 'text-emerald-400' : r.score >= 70 ? 'text-amber-400' : 'text-rose-400'}`}>
                       {r.score}
                     </span>
@@ -937,33 +1020,42 @@ export const OverviewView: React.FC<Props> = ({
             {/* Top 3 Findings Cards */}
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:col-span-3">
               {diag.top_findings.slice(0, 3).map((f) => {
+                const lf = localizeDiagnosticFinding(f, lang);
                 const badgeCls =
-                  f.severity === 'critical'
+                  lf.severity === 'critical'
                     ? 'border-rose-500/40 bg-rose-500/10'
-                    : f.severity === 'warning'
+                    : lf.severity === 'warning'
                     ? 'border-amber-500/40 bg-amber-500/10'
-                    : f.severity === 'good'
+                    : lf.severity === 'good'
                     ? 'border-emerald-500/30 bg-emerald-500/10'
                     : 'border-slate-700 bg-slate-800/40';
-                const topTask = f.affected_items.find((a) => a.task_id);
+                const topTask = lf.affected_items.find((a) => a.task_id);
                 return (
                   <div
-                    key={f.id}
+                    key={lf.id}
                     onClick={() => (topTask ? onSelectTask(topTask.task_id) : onOpenDiagnostics())}
                     className={`flex cursor-pointer flex-col justify-between rounded-lg border p-3 transition hover:brightness-110 ${badgeCls}`}
                   >
                     <div>
                       <div className="flex items-center justify-between gap-1 text-[11px]">
-                        <span className="font-semibold">{f.title}</span>
-                        <span className="shrink-0 font-mono text-[10px] opacity-80">{f.metric_value}</span>
+                        <span className="font-semibold">{lf.title}</span>
+                        <span className="shrink-0 font-mono text-[10px] opacity-80">{lf.metric_value}</span>
                       </div>
                       <p className={`mt-1.5 text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
-                        {f.headline}
+                        {lf.headline}
                       </p>
                     </div>
                     <div className="mt-2 flex items-center justify-between text-[11px] opacity-85">
-                      <span>{f.potential_savings_usd > 0 ? `可省 ${fmtCost(f.potential_savings_usd, currency, fx)}` : f.benchmark}</span>
-                      <span className="text-indigo-400">{topTask ? '查看任务 →' : '查看建议 →'}</span>
+                      <span>
+                        {lf.potential_savings_usd > 0
+                          ? tr('可省 {amt}', 'Save {amt}', {
+                              amt: fmtCost(lf.potential_savings_usd, currency, fx),
+                            })
+                          : lf.benchmark}
+                      </span>
+                      <span className="text-indigo-400">
+                        {topTask ? tr('查看任务 →', 'Open task →') : tr('查看建议 →', 'Details →')}
+                      </span>
                     </div>
                   </div>
                 );
@@ -975,15 +1067,24 @@ export const OverviewView: React.FC<Props> = ({
 
       {/* Row 5: Accounts & Remaining Quotas */}
       <div>
-        <div className="mb-2.5 flex items-center justify-between">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Gauge className="h-4 w-4 text-emerald-400" />
-            <h2 className="text-sm font-semibold tracking-tight">平台账户与剩余额度</h2>
+            <h2 className="text-sm font-semibold tracking-tight">{tr('平台账户与剩余额度', 'Accounts & Remaining Quotas')}</h2>
           </div>
-          <span className="text-xs text-slate-400">独立展示各账户与套餐余量、关联助手及重置倒计时</span>
+          <span className="text-xs text-slate-400">
+            {tr(
+              '独立展示各账户与套餐余量、关联助手及重置倒计时',
+              'Live headroom, linked agents, and reset timers per account'
+            )}
+          </span>
         </div>
-        <SortableQuotaGrid accounts={data.quotas} isDark={isDark} onCalibrate={onCalibrateQuota}
-          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" />
+        <SortableQuotaGrid
+          accounts={data.quotas}
+          isDark={isDark}
+          onCalibrate={onCalibrateQuota}
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+        />
       </div>
 
       {/* Row 6: Activity Heatmap + Top Models Horizontal Bars */}
@@ -1002,12 +1103,14 @@ export const OverviewView: React.FC<Props> = ({
 
         <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
           <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold">模型消耗排行</h3>
-            <span className="text-xs text-slate-400">点击查看</span>
+            <h3 className="text-sm font-semibold">{tr('模型消耗排行', 'Top Models')}</h3>
+            <span className="text-xs text-slate-400">{tr('点击查看', 'Click to inspect')}</span>
           </div>
           <div className="space-y-2.5">
             {data.top_models.length === 0 ? (
-              <div className="py-12 text-center text-xs text-slate-500">所选时段暂无调用</div>
+              <div className="py-12 text-center text-xs text-slate-500">
+                {tr('所选时段暂无调用', 'No requests in range')}
+              </div>
             ) : (
               data.top_models.slice(0, 7).map((m) => {
                 const maxTok = data.top_models[0]?.total_tokens || 1;
@@ -1029,7 +1132,13 @@ export const OverviewView: React.FC<Props> = ({
                       <div className="h-full rounded-full bg-indigo-500" style={{ width: `${w}%` }} />
                     </div>
                     <div className="mt-1 flex justify-between text-[10px] text-slate-500 tabular-nums">
-                      <span>{m.tasks} 任务 · {m.requests} 请求 · 命中 {m.cache_hit_rate}%</span>
+                      <span>
+                        {tr('{t} 任务 · {r} 请求 · 命中 {c}%', '{t} tasks · {r} reqs · {c}% hit', {
+                          t: m.tasks,
+                          r: m.requests,
+                          c: m.cache_hit_rate,
+                        })}
+                      </span>
                       <span className="text-amber-400">{fmtCost(m.cost_usd, currency, fx)}</span>
                     </div>
                   </button>

@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { GripVertical } from 'lucide-react';
+import { useI18n } from '../i18n';
+import { localizeAccountName } from '../i18n/backendText';
 import { QuotaAccount } from '../types';
 import { QuotaCard } from './QuotaCard';
 
@@ -32,10 +34,11 @@ interface Drag {
 }
 
 export function SortableQuotaGrid({ accounts, className, isDark, onCalibrate }: Props) {
+  const { lang, tr } = useI18n();
   const [saved, setSaved] = useState(readOrder);
   const [target, setTarget] = useState<string | null>(null);
   const [holding, setHolding] = useState<string | null>(null);
-  const [announcement, setAnnouncement] = useState('');
+  const [movedNotice, setMovedNotice] = useState<{ id: string; rawName: string; pos: number } | null>(null);
   const grid = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const frame = useRef(0);
@@ -66,7 +69,7 @@ export function SortableQuotaGrid({ accounts, className, isDark, onCalibrate }: 
     } catch {
       // The current view still supports sorting when browser storage is unavailable.
     }
-    setAnnouncement(`${byId.get(source)?.display_name}已移至第 ${index + 1} 位`);
+    setMovedNotice({ id: source, rawName: byId.get(source)?.display_name || source, pos: index + 1 });
   }
 
   function accountAt(x: number, y: number) {
@@ -95,11 +98,12 @@ export function SortableQuotaGrid({ accounts, className, isDark, onCalibrate }: 
     <div ref={grid} className={className}>
       {ids.map((id, index) => {
         const account = byId.get(id)!;
+        const accountName = localizeAccountName(account.display_name, account.account_id, lang);
         const handle = (
           <button
             type="button"
-            aria-label={`调整${account.display_name}顺序`}
-            title="拖动排序，或用方向键移动"
+            aria-label={tr('调整{name}顺序', 'Reorder {name}', { name: accountName })}
+            title={tr('拖动排序，或用方向键移动', 'Drag to reorder, or use arrow keys')}
             className="inline-flex h-7 w-7 shrink-0 touch-none select-none items-center justify-center rounded text-slate-500 hover:bg-slate-500/15 hover:text-sky-500 focus-visible:outline-sky-500 cursor-grab active:cursor-grabbing"
             onPointerDown={event => {
               if (event.button !== 0 || !event.isPrimary || drag.current) return;
@@ -147,7 +151,14 @@ export function SortableQuotaGrid({ accounts, className, isDark, onCalibrate }: 
           </div>
         );
       })}
-      <span role="status" className="sr-only">{announcement}</span>
+      <span role="status" className="sr-only">
+        {movedNotice
+          ? tr('{name}已移至第 {pos} 位', '{name} moved to position {pos}', {
+              name: localizeAccountName(movedNotice.rawName, movedNotice.id, lang),
+              pos: movedNotice.pos,
+            })
+          : ''}
+      </span>
     </div>
   );
 }

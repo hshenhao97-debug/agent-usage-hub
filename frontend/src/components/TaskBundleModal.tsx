@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { apiDelete, apiPost, apiPut } from '../api';
 import { agentColor, agentLabel, fmtCost, fmtDateTime, fmtDuration, fmtTokens } from '../format';
+import { useI18n } from '../i18n';
+import { localizeAccountName, localizeBackendError, localizeProjectName } from '../i18n/backendText';
 import { TaskBundleAnalyzeResponse, TaskTimeWindow } from '../types';
 
 export interface BundleModalTarget {
@@ -25,18 +27,19 @@ export interface BundleModalTarget {
   startSaving?: boolean;
 }
 
+type SaveMsgState =
+  | { kind: 'min_one' }
+  | { kind: 'updated' }
+  | { kind: 'saved' }
+  | { kind: 'failed'; detail: string }
+  | null;
+
 function isoToLocalInput(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function formatWindowShort(w: TaskTimeWindow): string {
-  const s = w.start_at ? fmtDateTime(w.start_at) : '不限起';
-  const e = w.end_at ? fmtDateTime(w.end_at) : '不限止';
-  return `${s} ~ ${e}`;
 }
 
 interface Props {
@@ -62,6 +65,7 @@ export const TaskBundleModal: React.FC<Props> = ({
   onSelectTask,
   onBundlesChanged,
 }) => {
+  const { lang, isEn, tr } = useI18n();
   const [scopeMode, setScopeMode] = useState<'all' | 'page'>('all');
   const [includeChildren, setIncludeChildren] = useState<boolean>(true);
   const [includeBackfill, setIncludeBackfill] = useState<boolean>(false);
@@ -86,8 +90,14 @@ export const TaskBundleModal: React.FC<Props> = ({
   const [data, setData] = useState<TaskBundleAnalyzeResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
-  const [saveMsg, setSaveMsg] = useState<string>('');
+  const [saveMsg, setSaveMsg] = useState<SaveMsgState>(null);
   const [copied, setCopied] = useState<boolean>(false);
+
+  const formatWindowShort = (w: TaskTimeWindow): string => {
+    const s = w.start_at ? fmtDateTime(w.start_at) : tr('不限起', 'Any start');
+    const e = w.end_at ? fmtDateTime(w.end_at) : tr('不限止', 'Any end');
+    return `${s} ~ ${e}`;
+  };
 
   useEffect(() => {
     if (!target) return;
@@ -96,14 +106,20 @@ export const TaskBundleModal: React.FC<Props> = ({
     setExcludeTaskIds(target.excludeTaskIds || []);
     setTaskTimeWindows(target.taskTimeWindows || {});
     setKeywordQuery(target.keywordQuery || '');
-    setNameInput(target.name || (target.keywordQuery ? `专题：${target.keywordQuery}` : '自定义任务包'));
+    setNameInput(
+      target.name ||
+        (target.keywordQuery
+          ? tr('专题：{kw}', 'Topic: {kw}', { kw: target.keywordQuery })
+          : tr('自定义任务包', 'Custom Bundle'))
+    );
     setDescInput(target.description || '');
     setEditingMeta(Boolean(target.startSaving));
     setEditingWindowTask(null);
     setIncludeBackfill(false);
     setScopeMode('all');
-    setSaveMsg('');
+    setSaveMsg(null);
     setCopied(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
 
   useEffect(() => {
@@ -162,14 +178,26 @@ export const TaskBundleModal: React.FC<Props> = ({
 
   const t = data?.totals;
 
+  const renderSaveMsg = (msg: SaveMsgState): string => {
+    if (!msg) return '';
+    if (msg.kind === 'min_one') {
+      return tr('请至少保留 1 个勾选任务或填写关键词', 'Keep at least 1 selected task or enter a keyword rule.');
+    }
+    if (msg.kind === 'updated') return tr('专题包已更新', 'Bundle updated');
+    if (msg.kind === 'saved') return tr('已保存为专题任务包', 'Saved to Task Bundles');
+    return tr('保存失败: {err}', 'Save failed: {err}', {
+      err: localizeBackendError(msg.detail || '', lang),
+    });
+  };
+
   const handleSaveBundle = async () => {
     if (!nameInput.trim()) return;
     if (taskIds.length === 0 && !keywordQuery.trim()) {
-      setSaveMsg('请至少保留 1 个勾选任务或填写关键词');
+      setSaveMsg({ kind: 'min_one' });
       return;
     }
     setSaving(true);
-    setSaveMsg('');
+    setSaveMsg(null);
     try {
       if (bundleId) {
         await apiPut(`api/v1/bundles/${bundleId}`, {
@@ -180,7 +208,7 @@ export const TaskBundleModal: React.FC<Props> = ({
           task_time_windows: taskTimeWindows,
           keyword_query: keywordQuery.trim(),
         });
-        setSaveMsg('专题包已更新');
+        setSaveMsg({ kind: 'updated' });
       } else {
         const res = await apiPost<{ ok: boolean; bundle: { bundle_id: string } }>('api/v1/bundles', {
           name: nameInput.trim(),
@@ -191,12 +219,12 @@ export const TaskBundleModal: React.FC<Props> = ({
           keyword_query: keywordQuery.trim(),
         });
         setBundleId(res.bundle.bundle_id);
-        setSaveMsg('已保存为专题任务包');
+        setSaveMsg({ kind: 'saved' });
       }
       setEditingMeta(false);
       onBundlesChanged();
     } catch (err: any) {
-      setSaveMsg(`保存失败: ${err?.message || err}`);
+      setSaveMsg({ kind: 'failed', detail: String(err?.message || err) });
     } finally {
       setSaving(false);
     }
@@ -270,14 +298,61 @@ export const TaskBundleModal: React.FC<Props> = ({
 
   const handleCopySummary = () => {
     if (!data || !t) return;
+    const kwSuffix = keywordQuery.trim()
+      ? tr(' | 关键词：{kw}', ' | Keywords: {kw}', { kw: keywordQuery.trim() })
+      : '';
+    const childSuffix =
+      t.expanded_child_tasks > 0
+        ? tr(' (+{n} 子任务)', ' (+{n} subagents)', { n: t.expanded_child_tasks })
+        : '';
     const lines = [
-      `【任务包核算】${nameInput || '未命名任务包'}`,
-      `范围：${scopeMode === 'all' ? '包内任务全周期' : `${pageStartDate} ~ ${pageEndDate}`}${keywordQuery.trim() ? ` | 关键词：${keywordQuery.trim()}` : ''}`,
-      `规模：${t.matched_root_tasks} 个主任务${t.expanded_child_tasks > 0 ? ` (+${t.expanded_child_tasks} 子任务)` : ''} | ${t.requests} 轮请求 | ${t.active_days} 活跃天`,
-      `消耗：总 Token ${fmtTokens(t.total_tokens)}（新入 ${fmtTokens(t.input_uncached)} / 缓存读 ${fmtTokens(t.cache_read)} / 输出 ${fmtTokens(t.output_total)} | 缓存命中 ${t.cache_hit_rate}%）`,
-      `费用：等效总成本 ${fmtCost(t.total_equiv_usd, currency, fx)} = 按量 API 实付 ${fmtCost(t.api_cash_usd, currency, fx)} + 订阅赠金抵扣 ${fmtCost(t.credit_covered_usd, currency, fx)} + 订阅折算价值 ${fmtCost(t.sub_equiv_usd, currency, fx)}`,
-      `按助手：${data.by_agent.map((a) => `${agentLabel(a.agent_group)} ${fmtTokens(a.total_tokens)} (${a.share_tokens_pct}%)`).join(' / ')}`,
-      `核心模型：${data.by_model.slice(0, 5).map((m) => `${m.model} ${fmtCost(m.total_equiv_usd, currency, fx)} (${fmtTokens(m.total_tokens)})`).join('；')}`,
+      tr('【任务包核算】{name}', '[Task Bundle] {name}', {
+        name: nameInput || tr('未命名任务包', 'Untitled Bundle'),
+      }),
+      tr('范围：{scope}{kw}', 'Scope: {scope}{kw}', {
+        scope:
+          scopeMode === 'all'
+            ? tr('包内任务全周期', 'All-time for bundled tasks')
+            : `${pageStartDate} ~ ${pageEndDate}`,
+        kw: kwSuffix,
+      }),
+      tr(
+        '规模：{roots} 个主任务{children} | {req} 轮请求 | {days} 活跃天',
+        'Scale: {roots} root tasks{children} | {req} requests | {days} active days',
+        { roots: t.matched_root_tasks, children: childSuffix, req: t.requests, days: t.active_days }
+      ),
+      tr(
+        '消耗：总 Token {tot}（新入 {inp} / 缓存读 {cr} / 输出 {out} | 缓存命中 {hit}%）',
+        'Tokens: {tot} total (Input {inp} / Cache read {cr} / Output {out} | Hit {hit}%)',
+        {
+          tot: fmtTokens(t.total_tokens),
+          inp: fmtTokens(t.input_uncached),
+          cr: fmtTokens(t.cache_read),
+          out: fmtTokens(t.output_total),
+          hit: t.cache_hit_rate,
+        }
+      ),
+      tr(
+        '费用：等效总成本 {equiv} = 按量 API 实付 {api} + 订阅赠金抵扣 {credit} + 订阅折算价值 {sub}',
+        'Cost: Equiv. {equiv} = API cash {api} + Promo credits {credit} + Sub equiv. {sub}',
+        {
+          equiv: fmtCost(t.total_equiv_usd, currency, fx),
+          api: fmtCost(t.api_cash_usd, currency, fx),
+          credit: fmtCost(t.credit_covered_usd, currency, fx),
+          sub: fmtCost(t.sub_equiv_usd, currency, fx),
+        }
+      ),
+      tr('按助手：{list}', 'By agent: {list}', {
+        list: data.by_agent
+          .map((a) => `${agentLabel(a.agent_group)} ${fmtTokens(a.total_tokens)} (${a.share_tokens_pct}%)`)
+          .join(' / '),
+      }),
+      tr('核心模型：{list}', 'Top models: {list}', {
+        list: data.by_model
+          .slice(0, 5)
+          .map((m) => `${m.model} ${fmtCost(m.total_equiv_usd, currency, fx)} (${fmtTokens(m.total_tokens)})`)
+          .join(isEn ? '; ' : '；'),
+      }),
     ];
     navigator.clipboard?.writeText(lines.join('\n')).then(() => {
       setCopied(true);
@@ -313,20 +388,27 @@ export const TaskBundleModal: React.FC<Props> = ({
             <FolderArchive className="h-5 w-5 shrink-0 text-indigo-400" />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="truncate text-sm font-bold">{nameInput || '任务打包核算'}</h3>
+                <h3 className="truncate text-sm font-bold">{nameInput || tr('任务打包核算', 'Task Bundle Analysis')}</h3>
                 {bundleId ? (
-                  <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
-                    已保存专题包
+                  <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300 whitespace-nowrap">
+                    {tr('已保存专题包', 'Saved Bundle')}
                   </span>
                 ) : (
-                  <span className="rounded bg-slate-700/60 px-1.5 py-0.5 text-[10px] text-slate-300">
-                    临时合算
+                  <span className="rounded bg-slate-700/60 px-1.5 py-0.5 text-[10px] text-slate-300 whitespace-nowrap">
+                    {tr('临时合算', 'Ad-hoc')}
                   </span>
                 )}
-                {saveMsg && <span className="text-[11px] text-emerald-400">{saveMsg}</span>}
+                {saveMsg && (
+                  <span className={`text-[11px] ${saveMsg.kind === 'failed' || saveMsg.kind === 'min_one' ? 'text-rose-400' : 'text-emerald-400'}`}>
+                    {renderSaveMsg(saveMsg)}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-400">
-                自动去重汇总（父子任务同选不重复计费），分别核算独立 API 实付、订阅赠金与订阅折算价值
+                {tr(
+                  '自动去重汇总（父子任务同选不重复计费），分别核算独立 API 实付、订阅赠金与订阅折算价值',
+                  'Auto-deduplicates parent/child tasks and separates API cash, promo credits, and subscription equiv. value.'
+                )}
               </p>
             </div>
           </div>
@@ -336,21 +418,21 @@ export const TaskBundleModal: React.FC<Props> = ({
               type="button"
               onClick={handleCopySummary}
               disabled={!data}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 transition whitespace-nowrap ${
                 isDark ? 'border-slate-700 bg-slate-950 hover:bg-slate-800' : 'border-slate-300 bg-white hover:bg-slate-50'
               }`}
-              title="复制纯文本汇总用于汇报或复盘"
+              title={tr('复制纯文本汇总用于汇报或复盘', 'Copy plain-text summary for reporting or review')}
             >
               {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? '已复制' : '复制汇总'}
+              {copied ? tr('已复制', 'Copied') : tr('复制汇总', 'Copy Summary')}
             </button>
             <button
               type="button"
               onClick={() => setEditingMeta((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500 whitespace-nowrap"
             >
               <Save className="h-3.5 w-3.5" />
-              {bundleId ? '编辑规则/保存' : '保存为专题包'}
+              {bundleId ? tr('编辑规则/保存', 'Edit Rules') : tr('保存为专题包', 'Save Bundle')}
             </button>
             {bundleId && (
               <button
@@ -358,7 +440,8 @@ export const TaskBundleModal: React.FC<Props> = ({
                 onClick={handleDeleteBundle}
                 disabled={saving}
                 className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2 py-1 text-rose-400 hover:bg-rose-500/25"
-                title="删除此专题任务包（不影响底层任务数据）"
+                title={tr('删除此专题任务包（不影响底层任务数据）', 'Delete this bundle (keeps underlying task data intact)')}
+                aria-label={tr('删除此专题任务包', 'Delete bundle')}
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -367,7 +450,8 @@ export const TaskBundleModal: React.FC<Props> = ({
               type="button"
               onClick={onClose}
               className={`rounded-lg p-1.5 transition ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}
-              title="关闭 (ESC)"
+              title={tr('关闭 (ESC)', 'Close (ESC)')}
+              aria-label={tr('关闭 (ESC)', 'Close (ESC)')}
             >
               <X className="h-4 w-4" />
             </button>
@@ -379,60 +463,69 @@ export const TaskBundleModal: React.FC<Props> = ({
           <div className={`border-b px-5 py-3 text-xs ${isDark ? 'border-slate-800 bg-slate-950/70' : 'border-slate-200 bg-indigo-50/40'}`}>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <div>
-                <label className="mb-1 block text-[10px] text-slate-400">专题包名称</label>
+                <label className="mb-1 block text-[10px] text-slate-400">{tr('专题包名称', 'Bundle Name')}</label>
                 <input
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="例如：前端重构 / 研究专题"
+                  placeholder={tr('例如：前端重构 / 研究专题', 'e.g., Frontend Refactor / Research')}
                   className={`${inputCls} w-full`}
                 />
               </div>
               <div>
                 <label className="mb-1 block text-[10px] text-slate-400">
-                  动态关键词规则（支持标题 / 项目 / 工作区路径，多词用 | 分隔）
+                  {tr(
+                    '动态关键词规则（支持标题 / 项目 / 工作区路径，多词用 | 分隔）',
+                    'Keyword Rules (title / project / path, separate with |)'
+                  )}
                 </label>
                 <input
                   type="text"
                   value={keywordQuery}
                   onChange={(e) => setKeywordQuery(e.target.value)}
-                  placeholder="例如：usage-hub|refactor|docs"
+                  placeholder={tr('例如：usage-hub|refactor|docs', 'e.g., usage-hub|refactor|docs')}
                   className={`${inputCls} w-full`}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[10px] text-slate-400">备注说明（选填）</label>
+                <label className="mb-1 block text-[10px] text-slate-400">{tr('备注说明（选填）', 'Notes (optional)')}</label>
                 <input
                   type="text"
                   value={descInput}
                   onChange={(e) => setDescInput(e.target.value)}
-                  placeholder="例如：跨 Codex + Hanako 成本复盘"
+                  placeholder={tr('例如：跨 Codex + Hanako 成本复盘', 'e.g., Cross-agent sprint review')}
                   className={`${inputCls} w-full`}
                 />
               </div>
             </div>
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-slate-400">
-                当前包含：手工勾选 {taskIds.length} 条任务
-                {keywordQuery.trim() ? ` + 关键词「${keywordQuery.trim()}」` : ''}
-                {excludeTaskIds.length > 0 ? ` · 已排除 ${excludeTaskIds.length} 条` : ''}
-                {Object.keys(taskTimeWindows).length > 0 ? ` · 时间切片 ${Object.keys(taskTimeWindows).length} 条` : ''}
+                {tr('当前包含：手工勾选 {n} 条任务', 'Included: {n} selected', { n: taskIds.length })}
+                {keywordQuery.trim()
+                  ? tr(' + 关键词「{kw}」', ' + keyword "{kw}"', { kw: keywordQuery.trim() })
+                  : ''}
+                {excludeTaskIds.length > 0
+                  ? tr(' · 已排除 {n} 条', ' · {n} excluded', { n: excludeTaskIds.length })
+                  : ''}
+                {Object.keys(taskTimeWindows).length > 0
+                  ? tr(' · 时间切片 {n} 条', ' · {n} sliced', { n: Object.keys(taskTimeWindows).length })
+                  : ''}
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setEditingMeta(false)}
-                  className={`rounded-lg px-2.5 py-1 ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'}`}
+                  className={`rounded-lg px-2.5 py-1 whitespace-nowrap ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'}`}
                 >
-                  收起
+                  {tr('收起', 'Collapse')}
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveBundle}
                   disabled={saving || !nameInput.trim()}
-                  className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                  className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50 whitespace-nowrap"
                 >
-                  {saving ? '保存中...' : bundleId ? '更新专题包' : '确认保存'}
+                  {saving ? tr('保存中...', 'Saving...') : bundleId ? tr('更新专题包', 'Update Bundle') : tr('确认保存', 'Save Bundle')}
                 </button>
               </div>
             </div>
@@ -446,80 +539,95 @@ export const TaskBundleModal: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setScopeMode('all')}
-                className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium transition ${
+                className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium transition whitespace-nowrap ${
                   scopeMode === 'all' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                包内全周期（推荐）
+                {tr('包内全周期（推荐）', 'All-time (recommended)')}
               </button>
               <button
                 type="button"
                 onClick={() => setScopeMode('page')}
-                className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium transition ${
+                className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium transition whitespace-nowrap ${
                   scopeMode === 'page' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                仅当前日期 ({pageStartDate === 'all' ? '迄今为止' : `${pageStartDate}~${pageEndDate}`})
+                {tr('仅当前日期', 'Page range')} ({pageStartDate === 'all' ? tr('迄今为止', 'All time') : `${pageStartDate}~${pageEndDate}`})
               </button>
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400 whitespace-nowrap">
               <input
                 type="checkbox"
                 checked={includeChildren}
                 onChange={(e) => setIncludeChildren(e.target.checked)}
                 className="rounded border-slate-600"
               />
-              自动并入关联子任务消耗
+              {tr('自动并入关联子任务消耗', 'Include subagents')}
             </label>
 
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-indigo-300">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-indigo-300 whitespace-nowrap">
               <input
                 type="checkbox"
                 checked={includeBackfill}
                 onChange={(e) => setIncludeBackfill(e.target.checked)}
                 className="rounded border-slate-600"
               />
-              对照早期历史补录（独立统计）
+              {tr('对照早期历史补录（独立统计）', 'Compare early backfill (separate)')}
             </label>
           </div>
-          {loading && <span className="text-[11px] text-slate-400">核算中...</span>}
+          {loading && <span className="text-[11px] text-slate-400">{tr('核算中...', 'Calculating...')}</span>}
         </div>
 
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
           {loading && !data ? (
-            <div className="py-16 text-center text-xs text-slate-400">正在合算任务包用量与费用...</div>
+            <div className="py-16 text-center text-xs text-slate-400">
+              {tr('正在合算任务包用量与费用...', 'Calculating bundle usage & cost...')}
+            </div>
           ) : !data || !t || t.matched_root_tasks === 0 ? (
             <div className="py-16 text-center text-xs text-slate-400">
-              当前未匹配到任何任务，请在上方填入关键词或回到任务页勾选任务
+              {tr(
+                '当前未匹配到任何任务，请在上方填入关键词或回到任务页勾选任务',
+                'No matching tasks. Enter keyword rules above or select tasks from the Tasks view.'
+              )}
             </div>
           ) : (
             <>
               {/* Top 4 KPI Cards */}
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                 <div className={`rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
-                  <div className="text-[11px] text-slate-400">打包规模</div>
+                  <div className="text-[11px] text-slate-400">{tr('打包规模', 'Bundle Size')}</div>
                   <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
                     <span className="text-xl font-bold">{t.matched_root_tasks}</span>
-                    <span className="text-xs text-slate-400">主任务</span>
+                    <span className="text-xs text-slate-400">{tr('主任务', isEn && t.matched_root_tasks === 1 ? 'root task' : 'root tasks')}</span>
                     {t.expanded_child_tasks > 0 && (
-                      <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">
-                        +{t.expanded_child_tasks} 子任务
+                      <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300 whitespace-nowrap">
+                        +{t.expanded_child_tasks} {tr('子任务', isEn && t.expanded_child_tasks === 1 ? 'sub' : 'subs')}
                       </span>
                     )}
                   </div>
                   <div className="mt-1.5 text-[10px] text-slate-400 tabular-nums">
-                    {t.requests.toLocaleString()} 轮 · {t.tool_calls.toLocaleString()} 工具 · {t.active_days} 天
-                    {t.errors > 0 && <span className="ml-1 text-rose-400">· 异常 {t.errors}</span>}
+                    {tr('{req} 轮 · {tools} 工具 · {days} 天', '{req} req · {tools} tools · {days}d', {
+                      req: t.requests.toLocaleString(),
+                      tools: t.tool_calls.toLocaleString(),
+                      days: t.active_days,
+                    })}
+                    {t.errors > 0 && (
+                      <span className="ml-1 text-rose-400">
+                        · {tr('异常 {n}', '{n} err', { n: t.errors })}
+                      </span>
+                    )}
                   </div>
                 </div>
 
                 <div className={`rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
-                  <div className="text-[11px] text-slate-400">合计消耗 Token</div>
+                  <div className="text-[11px] text-slate-400">{tr('合计消耗 Token', 'Total Tokens')}</div>
                   <div className="mt-1 flex items-baseline gap-2 tabular-nums">
                     <span className="text-xl font-bold text-indigo-300">{fmtTokens(t.total_tokens)}</span>
-                    <span className="text-[11px] text-emerald-400">命中 {t.cache_hit_rate}%</span>
+                    <span className="text-[11px] text-emerald-400">
+                      {tr('命中 {pct}%', '{pct}% hit', { pct: t.cache_hit_rate })}
+                    </span>
                   </div>
                   <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                     <div className="bg-emerald-500" style={{ width: `${pctCr}%` }} />
@@ -528,42 +636,45 @@ export const TaskBundleModal: React.FC<Props> = ({
                     <div className="bg-cyan-400" style={{ width: `${pctOut}%` }} />
                   </div>
                   <div className="mt-1 flex flex-wrap gap-x-2 text-[10px] text-slate-400 tabular-nums">
-                    <span>入 {fmtTokens(t.input_uncached)}</span>
-                    <span>缓 {fmtTokens(t.cache_read)}</span>
-                    <span>出 {fmtTokens(t.output_total)}</span>
+                    <span>{tr('入', 'In')} {fmtTokens(t.input_uncached)}</span>
+                    <span>{tr('缓', 'Cache')} {fmtTokens(t.cache_read)}</span>
+                    <span>{tr('出', 'Out')} {fmtTokens(t.output_total)}</span>
                   </div>
                 </div>
 
                 <div className={`rounded-xl border p-3 ${isDark ? 'border-amber-500/30 bg-slate-950/60' : 'border-amber-200 bg-amber-50/40'}`}>
-                  <div className="text-[11px] text-slate-400">等效 API 总成本（按计费方式拆解）</div>
+                  <div className="text-[11px] text-slate-400">{tr('等效 API 总成本（按计费方式拆解）', 'Equiv. API Cost (by Billing)')}</div>
                   <div className="mt-1 text-xl font-bold tabular-nums text-sky-400">
                     {fmtCost(t.total_equiv_usd, currency, fx)}
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] tabular-nums">
                     <span className="font-semibold text-amber-400">
-                      独立API {fmtCost(t.api_cash_usd, currency, fx)}
+                      {tr('独立API', 'API Cash')} {fmtCost(t.api_cash_usd, currency, fx)}
                     </span>
                     {t.credit_covered_usd > 0 && (
                       <span className="font-semibold text-teal-300">
-                        赠金 {fmtCost(t.credit_covered_usd, currency, fx)}
+                        {tr('赠金', 'Credit')} {fmtCost(t.credit_covered_usd, currency, fx)}
                       </span>
                     )}
                     <span className="text-sky-300">
-                      订阅等效 {fmtCost(t.sub_equiv_usd, currency, fx)}
+                      {tr('订阅等效', 'Sub Equiv.')} {fmtCost(t.sub_equiv_usd, currency, fx)}
                     </span>
                   </div>
                 </div>
 
                 <div className={`rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
-                  <div className="text-[11px] text-slate-400">缓存节省 / 系统开销 / 耗时</div>
+                  <div className="text-[11px] text-slate-400">{tr('缓存节省 / 系统开销 / 耗时', 'Cache Saved / Overhead / Time')}</div>
                   <div className="mt-1 flex items-baseline gap-2 tabular-nums">
                     <span className="text-xl font-bold text-emerald-400">
                       {fmtCost(t.cache_savings_usd, currency, fx)}
                     </span>
-                    <span className="text-[10px] text-slate-400">缓存省下</span>
+                    <span className="text-[10px] text-slate-400">{tr('缓存省下', 'saved')}</span>
                   </div>
                   <div className="mt-1.5 text-[10px] text-slate-400 tabular-nums">
-                    系统开销 {t.overhead_ratio}% · 模型耗时 {fmtDuration(t.total_llm_duration_ms)}
+                    {tr('系统开销 {pct}% · 模型耗时 {dur}', 'Overhead {pct}% · LLM time {dur}', {
+                      pct: t.overhead_ratio,
+                      dur: fmtDuration(t.total_llm_duration_ms),
+                    })}
                   </div>
                 </div>
               </div>
@@ -571,7 +682,9 @@ export const TaskBundleModal: React.FC<Props> = ({
               {/* By Agent Breakdown + Daily Mini Bars */}
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 <div className={`rounded-xl border p-3.5 ${isDark ? 'border-slate-800 bg-slate-950/50' : 'border-slate-200 bg-slate-50/70'}`}>
-                  <div className="mb-2.5 text-xs font-semibold text-slate-300">一、按助手拆解（跨助手协作分布）</div>
+                  <div className="mb-2.5 text-xs font-semibold text-slate-300">
+                    {tr('一、按助手拆解（跨助手协作分布）', '1. By Agent (Cross-Agent Mix)')}
+                  </div>
                   <div className="space-y-2.5 text-xs tabular-nums">
                     {data.by_agent.map((a) => (
                       <div key={a.agent_group} className="space-y-1">
@@ -580,7 +693,7 @@ export const TaskBundleModal: React.FC<Props> = ({
                             <span className="h-2 w-2 rounded-full" style={{ backgroundColor: agentColor(a.agent_group) }} />
                             {agentLabel(a.agent_group)}
                             <span className="text-[10px] text-slate-400">
-                              ({a.tasks}任务 · {a.requests}轮)
+                              {tr('({t}任务 · {r}轮)', '({t} tasks · {r} req)', { t: a.tasks, r: a.requests })}
                             </span>
                           </span>
                           <span className="font-semibold">
@@ -594,10 +707,16 @@ export const TaskBundleModal: React.FC<Props> = ({
                           />
                         </div>
                         <div className="flex flex-wrap gap-x-3 text-[10px] text-slate-400">
-                          {a.api_cash_usd > 0 && <span className="text-amber-400">独立API {fmtCost(a.api_cash_usd, currency, fx)}</span>}
-                          {a.credit_covered_usd > 0 && <span className="text-teal-300">赠金 {fmtCost(a.credit_covered_usd, currency, fx)}</span>}
-                          {a.sub_equiv_usd > 0 && <span className="text-sky-400">订阅等效 {fmtCost(a.sub_equiv_usd, currency, fx)}</span>}
-                          <span>命中 {a.cache_hit_rate}%</span>
+                          {a.api_cash_usd > 0 && (
+                            <span className="text-amber-400">{tr('独立API', 'API Cash')} {fmtCost(a.api_cash_usd, currency, fx)}</span>
+                          )}
+                          {a.credit_covered_usd > 0 && (
+                            <span className="text-teal-300">{tr('赠金', 'Credit')} {fmtCost(a.credit_covered_usd, currency, fx)}</span>
+                          )}
+                          {a.sub_equiv_usd > 0 && (
+                            <span className="text-sky-400">{tr('订阅等效', 'Sub Equiv.')} {fmtCost(a.sub_equiv_usd, currency, fx)}</span>
+                          )}
+                          <span>{tr('命中 {pct}%', '{pct}% hit', { pct: a.cache_hit_rate })}</span>
                         </div>
                       </div>
                     ))}
@@ -606,7 +725,9 @@ export const TaskBundleModal: React.FC<Props> = ({
 
                 <div className={`rounded-xl border p-3.5 ${isDark ? 'border-slate-800 bg-slate-950/50' : 'border-slate-200 bg-slate-50/70'}`}>
                   <div className="mb-2.5 flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-300">二、按日消耗节奏（共 {data.daily_series.length} 天）</span>
+                    <span className="font-semibold text-slate-300">
+                      {tr('二、按日消耗节奏（共 {n} 天）', '2. Daily Usage Pace ({n} days)', { n: data.daily_series.length })}
+                    </span>
                     {t.first_active_at && (
                       <span className="text-[10px] text-slate-500 tabular-nums">
                         {t.first_active_at.slice(0, 10)} ~ {(t.last_active_at || '').slice(0, 10)}
@@ -614,7 +735,7 @@ export const TaskBundleModal: React.FC<Props> = ({
                     )}
                   </div>
                   {data.daily_series.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-500">无按日数据</div>
+                    <div className="py-8 text-center text-xs text-slate-500">{tr('无按日数据', 'No daily data')}</div>
                   ) : (
                     <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1 text-[11px] tabular-nums">
                       {data.daily_series.map((d) => {
@@ -640,21 +761,21 @@ export const TaskBundleModal: React.FC<Props> = ({
               {/* Section 3: By Model */}
               <div>
                 <div className="mb-2 text-xs font-semibold text-slate-300">
-                  三、按模型与渠道拆解（共 {data.by_model.length} 项）
+                  {tr('三、按模型与渠道拆解（共 {n} 项）', '3. By Model & Account ({n} items)', { n: data.by_model.length })}
                 </div>
                 <div className={`overflow-hidden rounded-xl border ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs tabular-nums">
-                      <thead className={`border-b ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
+                      <thead className={`border-b whitespace-nowrap ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
                         <tr>
-                          <th className="py-2 pl-3 pr-2">模型</th>
-                          <th className="py-2 px-2">Agent / 计费渠道</th>
-                          <th className="py-2 px-2 text-right">轮次</th>
-                          <th className="py-2 px-2 text-right">总 Token</th>
-                          <th className="py-2 px-2 text-right">命中率</th>
-                          <th className="py-2 px-2 text-right">独立 API</th>
-                          <th className="py-2 px-2 text-right">赠金抵扣</th>
-                          <th className="py-2 pl-2 pr-3 text-right">订阅等效 / 总计</th>
+                          <th className="py-2 pl-3 pr-2">{tr('模型', 'Model')}</th>
+                          <th className="py-2 px-2">{tr('Agent / 计费渠道', 'Agent / Account')}</th>
+                          <th className="py-2 px-2 text-right">{tr('轮次', 'Req')}</th>
+                          <th className="py-2 px-2 text-right">{tr('总 Token', 'Total Tokens')}</th>
+                          <th className="py-2 px-2 text-right">{tr('命中率', 'Hit %')}</th>
+                          <th className="py-2 px-2 text-right">{tr('独立 API', 'API Cash')}</th>
+                          <th className="py-2 px-2 text-right">{tr('赠金抵扣', 'Credits')}</th>
+                          <th className="py-2 pl-2 pr-3 text-right">{tr('订阅等效 / 总计', 'Sub Equiv. / Total')}</th>
                         </tr>
                       </thead>
                       <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
@@ -662,7 +783,10 @@ export const TaskBundleModal: React.FC<Props> = ({
                           <tr key={`${m.model}-${m.agent_group}-${m.account_id}-${i}`}>
                             <td className="py-2 pl-3 pr-2 font-mono font-semibold text-indigo-300">{m.model}</td>
                             <td className="py-2 px-2 text-slate-300">
-                              {agentLabel(m.agent_group)} · <span className="text-[11px] text-slate-400">{m.account_name}</span>
+                              {agentLabel(m.agent_group)} ·{' '}
+                              <span className="text-[11px] text-slate-400">
+                                {localizeAccountName(m.account_name, m.account_id, lang)}
+                              </span>
                             </td>
                             <td className="py-2 px-2 text-right">{m.requests}</td>
                             <td className="py-2 px-2 text-right font-medium">{fmtTokens(m.total_tokens)}</td>
@@ -688,7 +812,11 @@ export const TaskBundleModal: React.FC<Props> = ({
               <div>
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-slate-300">
-                    四、包内逐任务明细（共 {data.tasks.length} 个主任务，点击任务行查看详情）
+                    {tr(
+                      '四、包内逐任务明细（共 {n} 个主任务，点击任务行查看详情）',
+                      '4. Bundled Tasks ({n} root tasks, click a row for details)',
+                      { n: data.tasks.length }
+                    )}
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                     {(data.excluded_tasks || []).map((ex) => (
@@ -697,9 +825,11 @@ export const TaskBundleModal: React.FC<Props> = ({
                         type="button"
                         onClick={() => handleRestoreExcluded(ex.task_id)}
                         className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-2 py-0.5 text-rose-300 hover:bg-rose-500/25"
-                        title={`点击撤销排除（${ex.project_name}）`}
+                        title={tr('点击撤销排除（{proj}）', 'Click to restore ({proj})', {
+                          proj: localizeProjectName(ex.project_name, lang),
+                        })}
                       >
-                        已排除：{ex.title.slice(0, 16)} ×
+                        {tr('已排除：{title}', 'Excluded: {title}', { title: ex.title.slice(0, 16) })} ×
                       </button>
                     ))}
                     {Object.entries(taskTimeWindows).map(([wtid, wobj]) => (
@@ -715,7 +845,8 @@ export const TaskBundleModal: React.FC<Props> = ({
                           type="button"
                           onClick={() => clearTaskWindow(wtid)}
                           className="ml-0.5 hover:text-white"
-                          title="清除此任务时间切片"
+                          title={tr('清除此任务时间切片', 'Clear time slice')}
+                          aria-label={tr('清除此任务时间切片', 'Clear time slice')}
                         >
                           ×
                         </button>
@@ -728,15 +859,16 @@ export const TaskBundleModal: React.FC<Props> = ({
                   <div className={`mb-2.5 rounded-xl border p-3 text-xs ${isDark ? 'border-amber-500/40 bg-amber-950/20' : 'border-amber-300 bg-amber-50/70'}`}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-semibold text-amber-300">
-                        设置会话时间切片：{editingWindowTask.title}
+                        {tr('设置会话时间切片：{title}', 'Time slice: {title}', { title: editingWindowTask.title })}
                       </div>
                       <div className="text-[11px] text-slate-400 tabular-nums">
-                        全长范围：{fmtDateTime(editingWindowTask.firstAt)} ~ {fmtDateTime(editingWindowTask.lastAt)}
+                        {tr('全长范围：', 'Full span: ')}
+                        {fmtDateTime(editingWindowTask.firstAt)} ~ {fmtDateTime(editingWindowTask.lastAt)}
                       </div>
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <label className="flex items-center gap-1.5">
-                        <span className="text-slate-400">开始</span>
+                        <span className="text-slate-400">{tr('开始', 'Start')}</span>
                         <input
                           type="datetime-local"
                           value={winStartInput}
@@ -745,7 +877,7 @@ export const TaskBundleModal: React.FC<Props> = ({
                         />
                       </label>
                       <label className="flex items-center gap-1.5">
-                        <span className="text-slate-400">结束</span>
+                        <span className="text-slate-400">{tr('结束', 'End')}</span>
                         <input
                           type="datetime-local"
                           value={winEndInput}
@@ -756,25 +888,25 @@ export const TaskBundleModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={applyWindowEditor}
-                        className="rounded-lg bg-amber-600 px-3 py-1 font-medium text-white hover:bg-amber-500"
+                        className="rounded-lg bg-amber-600 px-3 py-1 font-medium text-white hover:bg-amber-500 whitespace-nowrap"
                       >
-                        应用切片
+                        {tr('应用切片', 'Apply Slice')}
                       </button>
                       {taskTimeWindows[editingWindowTask.taskId] && (
                         <button
                           type="button"
                           onClick={() => clearTaskWindow(editingWindowTask.taskId)}
-                          className="rounded-lg bg-rose-500/20 px-2.5 py-1 text-rose-300 hover:bg-rose-500/30"
+                          className="rounded-lg bg-rose-500/20 px-2.5 py-1 text-rose-300 hover:bg-rose-500/30 whitespace-nowrap"
                         >
-                          清除切片
+                          {tr('清除切片', 'Clear Slice')}
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setEditingWindowTask(null)}
-                        className={`rounded-lg px-2.5 py-1 ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'}`}
+                        className={`rounded-lg px-2.5 py-1 whitespace-nowrap ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'}`}
                       >
-                        取消
+                        {tr('取消', 'Cancel')}
                       </button>
                     </div>
                   </div>
@@ -783,15 +915,15 @@ export const TaskBundleModal: React.FC<Props> = ({
                 <div className={`overflow-hidden rounded-xl border ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs tabular-nums">
-                      <thead className={`border-b ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
+                      <thead className={`border-b whitespace-nowrap ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
                         <tr>
-                          <th className="py-2 pl-3 pr-2">任务名称 / 项目</th>
-                          <th className="py-2 px-2">Agent</th>
-                          <th className="py-2 px-2">模型</th>
-                          <th className="py-2 px-2 text-right">总 Token / 占比</th>
-                          <th className="py-2 px-2 text-right">费用分账</th>
-                          <th className="py-2 px-2 text-right">最近活跃</th>
-                          <th className="py-2 pl-1 pr-3 text-right">操作</th>
+                          <th className="py-2 pl-3 pr-2">{tr('任务名称 / 项目', 'Task / Project')}</th>
+                          <th className="py-2 px-2">{tr('Agent', 'Agent')}</th>
+                          <th className="py-2 px-2">{tr('模型', 'Models')}</th>
+                          <th className="py-2 px-2 text-right">{tr('总 Token / 占比', 'Tokens / Share')}</th>
+                          <th className="py-2 px-2 text-right">{tr('费用分账', 'Cost Split')}</th>
+                          <th className="py-2 px-2 text-right">{tr('最近活跃', 'Last Active')}</th>
+                          <th className="py-2 pl-1 pr-3 text-right">{tr('操作', 'Actions')}</th>
                         </tr>
                       </thead>
                       <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
@@ -812,17 +944,23 @@ export const TaskBundleModal: React.FC<Props> = ({
                                 <ExternalLink className="h-3 w-3 shrink-0 text-slate-500" />
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                                <span className="truncate">{tk.project_name}</span>
+                                <span className="truncate">{localizeProjectName(tk.project_name, lang)}</span>
                                 {tk.child_count > 0 && (
-                                  <span className="rounded bg-violet-500/15 px-1 text-violet-300">+{tk.child_count}子任务</span>
+                                  <span className="rounded bg-violet-500/15 px-1 text-violet-300 whitespace-nowrap">
+                                    +{tk.child_count} {tr('子任务', isEn && tk.child_count === 1 ? 'sub' : 'subs')}
+                                  </span>
                                 )}
-                                <span className="rounded bg-slate-800 px-1 text-slate-400">
-                                  {tk.match_source === 'keyword' ? '关键词命中' : tk.match_source === 'both' ? '勾选+关键词' : '手工勾选'}
+                                <span className="rounded bg-slate-800 px-1 text-slate-400 whitespace-nowrap">
+                                  {tk.match_source === 'keyword'
+                                    ? tr('关键词命中', 'Keyword')
+                                    : tk.match_source === 'both'
+                                    ? tr('勾选+关键词', 'Selected + KW')
+                                    : tr('手工勾选', 'Selected')}
                                 </span>
                                 {(tk.time_window || taskTimeWindows[tk.task_id]) && (
-                                  <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1 text-amber-300">
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1 text-amber-300 whitespace-nowrap">
                                     <Clock className="h-2.5 w-2.5" />
-                                    已时间切片
+                                    {tr('已时间切片', 'Sliced')}
                                   </span>
                                 )}
                               </div>
@@ -847,14 +985,18 @@ export const TaskBundleModal: React.FC<Props> = ({
                             </td>
                             <td className="whitespace-nowrap py-2 px-2 text-right">
                               <div className="font-semibold">{fmtTokens(tk.total_tokens)}</div>
-                              <div className="text-[10px] text-slate-400">{tk.share_tokens_pct}% · {tk.requests}轮</div>
+                              <div className="text-[10px] text-slate-400">
+                                {tk.share_tokens_pct}% · {tr('{n}轮', '{n} req', { n: tk.requests })}
+                              </div>
                             </td>
                             <td className="whitespace-nowrap py-2 px-2 text-right">
                               {tk.api_cash_usd > 0 && (
                                 <div className="font-semibold text-amber-400">API {fmtCost(tk.api_cash_usd, currency, fx)}</div>
                               )}
                               {tk.credit_covered_usd > 0 && (
-                                <div className="font-semibold text-teal-300">赠金 {fmtCost(tk.credit_covered_usd, currency, fx)}</div>
+                                <div className="font-semibold text-teal-300">
+                                  {tr('赠金', 'Credit')} {fmtCost(tk.credit_covered_usd, currency, fx)}
+                                </div>
                               )}
                               {tk.sub_equiv_usd > 0 && (
                                 <div className="text-sky-400">~{fmtCost(tk.sub_equiv_usd, currency, fx)}</div>
@@ -871,14 +1013,14 @@ export const TaskBundleModal: React.FC<Props> = ({
                                     e.stopPropagation();
                                     openWindowEditor(tk);
                                   }}
-                                  className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                  className={`rounded px-1.5 py-0.5 text-[10px] whitespace-nowrap ${
                                     tk.time_window || taskTimeWindows[tk.task_id]
                                       ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
                                       : 'bg-slate-800 text-slate-400 hover:bg-amber-500/20 hover:text-amber-300'
                                   }`}
-                                  title="对该会话按开始/结束时间切片"
+                                  title={tr('对该会话按开始/结束时间切片', 'Slice this session by start/end time')}
                                 >
-                                  切片
+                                  {tr('切片', 'Slice')}
                                 </button>
                                 <button
                                   type="button"
@@ -886,10 +1028,14 @@ export const TaskBundleModal: React.FC<Props> = ({
                                     e.stopPropagation();
                                     handleRemoveTask(tk.task_id, tk.match_source);
                                   }}
-                                  className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-rose-500/20 hover:text-rose-400"
-                                  title={tk.match_source === 'manual' ? '从勾选列表移出' : '排除该误匹配任务'}
+                                  className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-rose-500/20 hover:text-rose-400 whitespace-nowrap"
+                                  title={
+                                    tk.match_source === 'manual'
+                                      ? tr('从勾选列表移出', 'Remove from selection')
+                                      : tr('排除该误匹配任务', 'Exclude this matched task')
+                                  }
                                 >
-                                  {tk.match_source === 'manual' ? '移出' : '排除'}
+                                  {tk.match_source === 'manual' ? tr('移出', 'Remove') : tr('排除', 'Exclude')}
                                 </button>
                               </div>
                             </td>
@@ -906,17 +1052,25 @@ export const TaskBundleModal: React.FC<Props> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-semibold text-indigo-300">
                       <ArchiveRestore className="h-4 w-4" />
-                      <span>[早期历史补录 · 独立统计] Codex 已清理的早期对话（不计入上方精确账单）</span>
+                      <span>
+                        {tr(
+                          '[早期历史补录 · 独立统计] Codex 已清理的早期对话（不计入上方精确账单）',
+                          '[Early Backfill · Separate] Pruned Codex threads (excluded from exact totals above)'
+                        )}
+                      </span>
                     </div>
                     <div className="tabular-nums text-slate-300">
-                      {data.backfill_summary.thread_count} 条对话 · 净增{' '}
-                      <strong>{fmtTokens(data.backfill_summary.effective_tokens)}</strong> · 估算价值{' '}
+                      {tr('{n} 条对话 · 净增 ', '{n} threads · Net ', { n: data.backfill_summary.thread_count })}
+                      <strong>{fmtTokens(data.backfill_summary.effective_tokens)}</strong> · {tr('估算价值 ', 'Est. value ')}
                       <strong className="text-sky-400">
                         {fmtCost(data.backfill_summary.estimated_cost_usd, currency, fx)}
                       </strong>
                       {data.backfill_summary.fork_adjusted_threads > 0 && (
                         <span className="ml-1.5 text-[10px] text-amber-400">
-                          (已扣 {data.backfill_summary.fork_adjusted_threads} 条分叉重复 -{fmtTokens(data.backfill_summary.deducted_inherited_tokens)})
+                          {tr('(已扣 {n} 条分叉重复 -{tok})', '({n} forks deduped -{tok})', {
+                            n: data.backfill_summary.fork_adjusted_threads,
+                            tok: fmtTokens(data.backfill_summary.deducted_inherited_tokens),
+                          })}
                         </span>
                       )}
                     </div>
@@ -926,7 +1080,7 @@ export const TaskBundleModal: React.FC<Props> = ({
                       {(data.backfill_tasks || []).map((bt) => (
                         <div key={bt.task_id} className="flex items-center justify-between gap-2 rounded bg-slate-950/50 px-2.5 py-1">
                           <span className="truncate" title={bt.title}>
-                            {bt.title} <span className="text-slate-500">· {bt.project_name}</span>
+                            {bt.title} <span className="text-slate-500">· {localizeProjectName(bt.project_name, lang)}</span>
                           </span>
                           <span className="shrink-0 text-slate-300">
                             {fmtTokens(bt.effective_tokens)} · {fmtCost(bt.estimated_cost_usd, currency, fx)}

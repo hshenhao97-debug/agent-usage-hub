@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowUpRight, ExternalLink, Flame, Gift, Layers, Scale, X } from 'lucide-react';
 import { apiGet, isAbortError } from '../api';
 import { agentLabel, fmtCost, fmtDateTime, fmtNativeMoney, fmtTokens } from '../format';
+import { useI18n } from '../i18n';
+import { localizeAccountName, localizeBackendError, localizeProjectName } from '../i18n/backendText';
 import { CostBreakdownModelItem, CostBreakdownResponse, CostBreakdownTaskItem } from '../types';
 
 export type CostModalTab = 'api' | 'credit' | 'subscription';
@@ -33,6 +35,7 @@ export const CostBreakdownModal: React.FC<Props> = ({
   onOpenApiTasks,
   onOpenQuotas,
 }) => {
+  const { lang, isEn, tr } = useI18n();
   const [activeTab, setActiveTab] = useState<CostModalTab>(initialTab);
   const [agentFilter, setAgentFilter] = useState('all');
   const [data, setData] = useState<CostBreakdownResponse | null>(null);
@@ -65,7 +68,7 @@ export const CostBreakdownModal: React.FC<Props> = ({
         setData(res);
       })
       .catch((ex) => {
-        if (!isAbortError(ex)) setErr(ex?.message || '加载费用明细失败');
+        if (!isAbortError(ex)) setErr(ex?.message || 'load_failed');
       })
       .finally(() => {
         if (!ac.signal.aborted) setLoading(false);
@@ -118,6 +121,9 @@ export const CostBreakdownModal: React.FC<Props> = ({
     activeTab === 'api' ? 'text-amber-400' : activeTab === 'credit' ? 'text-teal-300' : 'text-sky-400';
   const accentBar =
     activeTab === 'api' ? 'bg-amber-400' : activeTab === 'credit' ? 'bg-teal-400' : 'bg-sky-400';
+  const zeroCash = currency === 'CNY' ? '¥0' : '$0';
+  const fmtTaskCount = (n: number) =>
+    isEn && n === 1 ? '1 task' : tr('{n} 任务', '{n} tasks', { n });
 
   return (
     <div
@@ -136,33 +142,36 @@ export const CostBreakdownModal: React.FC<Props> = ({
             <Flame className="h-5 w-5 text-amber-400" />
             <div>
               <h3 className="text-sm font-bold">
-                等效 API 价值与实付现金明细
+                {tr('等效 API 价值与实付现金明细', 'Equivalent API Value & Cash Spend Breakdown')}
                 {ca && (
                   <span className="ml-2 rounded bg-sky-500/20 px-1.5 py-0.5 text-xs font-semibold text-sky-400 tabular-nums">
-                    等效价值 {fmtCost(ca.all_api_equiv_usd, currency, fx)}
+                    {tr('等效价值', 'Equiv. Value')} {fmtCost(ca.all_api_equiv_usd, currency, fx)}
                   </span>
                 )}
                 {data && (
                   <span className="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-xs font-semibold text-amber-400 tabular-nums">
-                    独立 API {fmtCost(data.api_summary.cost_usd, currency, fx)}
+                    {tr('独立 API', 'API Cash')} {fmtCost(data.api_summary.cost_usd, currency, fx)}
                   </span>
                 )}
                 {data && (data.credit_summary?.cost_usd || 0) > 0 && (
                   <span className="ml-1.5 rounded bg-teal-500/20 px-1.5 py-0.5 text-xs font-semibold text-teal-300 tabular-nums">
-                    赠金抵扣 {fmtCost(data.credit_summary?.cost_usd || 0, currency, fx)}
+                    {tr('赠金抵扣', 'Promo Credits')} {fmtCost(data.credit_summary?.cost_usd || 0, currency, fx)}
                   </span>
                 )}
               </h3>
               <p className="text-[11px] text-slate-400">
                 {data ? `${data.range.start_date} ~ ${data.range.end_date}` : `${startDate} ~ ${endDate}`}
-                {' · 赠金范围内归属「订阅(赠金)」不计独立现金，超出赠金或到期后自动计入独立 API 支出'}
+                {tr(
+                  ' · 赠金范围内归属「订阅(赠金)」不计独立现金，超出赠金或到期后自动计入独立 API 支出',
+                  ' · Usage within promo grants counts under Subscriptions (Credits) at $0 extra cash; overflow or post-expiry usage bills as API cash.'
+                )}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <select value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)} className={selCls}>
-              <option value="all">全部助手</option>
+              <option value="all">{tr('全部助手', 'All Agents')}</option>
               <option value="hanako">Hanako</option>
               <option value="codex">Codex</option>
               <option value="antigravity">Antigravity</option>
@@ -176,9 +185,11 @@ export const CostBreakdownModal: React.FC<Props> = ({
                   onClose();
                   onOpenApiTasks(activeTab === 'credit' ? 'credit' : 'api');
                 }}
-                className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-400 hover:bg-amber-500/25"
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-400 hover:bg-amber-500/25 whitespace-nowrap"
               >
-                {activeTab === 'credit' ? '任务页仅看赠金' : '任务页仅看独立 API'}
+                {activeTab === 'credit'
+                  ? tr('任务页仅看赠金', 'Credit Tasks')
+                  : tr('任务页仅看独立 API', 'API Cash Tasks')}
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </button>
             )}
@@ -189,17 +200,18 @@ export const CostBreakdownModal: React.FC<Props> = ({
                   onClose();
                   onOpenQuotas();
                 }}
-                className="inline-flex items-center gap-1 rounded-lg bg-violet-500/15 px-2.5 py-1 text-xs font-medium text-violet-300 hover:bg-violet-500/25"
+                className="inline-flex items-center gap-1 rounded-lg bg-violet-500/15 px-2.5 py-1 text-xs font-medium text-violet-300 hover:bg-violet-500/25 whitespace-nowrap"
               >
                 <Scale className="h-3.5 w-3.5" />
-                成本对比
+                {tr('成本对比', 'Cost Compare')}
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
               className={`rounded-lg p-1.5 transition ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}
-              title="关闭 (ESC)"
+              title={tr('关闭 (ESC)', 'Close (ESC)')}
+              aria-label={tr('关闭 (ESC)', 'Close (ESC)')}
             >
               <X className="h-4 w-4" />
             </button>
@@ -208,13 +220,17 @@ export const CostBreakdownModal: React.FC<Props> = ({
 
         {err && (
           <div className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-5 py-2 text-xs text-rose-300">
-            <span>加载费用明细失败：{err}</span>
+            <span>
+              {tr('加载费用明细失败：{err}', 'Failed to load cost breakdown: {err}', {
+                err: err === 'load_failed' ? tr('加载费用明细失败', 'Request failed') : localizeBackendError(err, lang),
+              })}
+            </span>
             <button
               type="button"
               onClick={() => setRetryTick((n) => n + 1)}
-              className="shrink-0 rounded bg-rose-500/20 px-2 py-0.5 text-rose-200 hover:bg-rose-500/30"
+              className="shrink-0 rounded bg-rose-500/20 px-2 py-0.5 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap"
             >
-              重试
+              {tr('重试', 'Retry')}
             </button>
           </div>
         )}
@@ -224,9 +240,19 @@ export const CostBreakdownModal: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
               <span>
-                检测到 <strong>{data?.unpriced_models?.length}</strong> 个高用量模型暂未设置单价，当前按默认费率估算（输入 $1 / 缓存 $0.1 / 输出 $4，每百万 Token）：
+                {isEn ? (
+                  <>
+                    Detected <strong>{data?.unpriced_models?.length}</strong> high-volume model(s) without custom pricing; using fallback rates ($1 in / $0.1 cache / $4 out per 1M tokens):
+                  </>
+                ) : (
+                  <>
+                    检测到 <strong>{data?.unpriced_models?.length}</strong> 个高用量模型暂未设置单价，当前按默认费率估算（输入 $1 / 缓存 $0.1 / 输出 $4，每百万 Token）：
+                  </>
+                )}
                 <span className="ml-1 font-mono text-[11px] text-amber-300">
-                  {(data?.unpriced_models || []).map((m) => `${m.model}(${fmtTokens(m.total_tokens)})`).join('、')}
+                  {(data?.unpriced_models || [])
+                    .map((m) => `${m.model}(${fmtTokens(m.total_tokens)})`)
+                    .join(isEn ? ', ' : '、')}
                 </span>
               </span>
             </div>
@@ -237,9 +263,9 @@ export const CostBreakdownModal: React.FC<Props> = ({
                   onClose();
                   onOpenQuotas();
                 }}
-                className="shrink-0 rounded bg-amber-500/20 px-2.5 py-0.5 font-medium text-amber-300 hover:bg-amber-500/30"
+                className="shrink-0 rounded bg-amber-500/20 px-2.5 py-0.5 font-medium text-amber-300 hover:bg-amber-500/30 whitespace-nowrap"
               >
-                配置模型单价
+                {tr('配置模型单价', 'Edit Pricing')}
               </button>
             )}
           </div>
@@ -249,31 +275,33 @@ export const CostBreakdownModal: React.FC<Props> = ({
         {ca && (
           <div className={`grid grid-cols-2 gap-2 border-b px-5 py-3 text-xs sm:grid-cols-5 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
             <div>
-              <div className="text-[10px] text-slate-400">等效 API 总价值</div>
+              <div className="text-[10px] text-slate-400">{tr('等效 API 总价值', 'Total Equiv. API Value')}</div>
               <div className="mt-0.5 text-base font-bold tabular-nums text-sky-400">
                 {fmtCost(ca.all_api_equiv_usd, currency, fx)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-slate-400">订阅包内等效</div>
+              <div className="text-[10px] text-slate-400">{tr('订阅包内等效', 'Subscription Equiv.')}</div>
               <div className="mt-0.5 text-base font-bold tabular-nums text-sky-300">
                 {fmtCost(ca.direct_subscription_shadow_usd ?? ca.subscription_shadow_usd, currency, fx)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-slate-400">订阅赠金抵扣（实付 ¥0）</div>
+              <div className="text-[10px] text-slate-400">
+                {tr('订阅赠金抵扣（实付 ¥0）', 'Promo Credits ({zero} cash)', { zero: zeroCash })}
+              </div>
               <div className="mt-0.5 text-base font-bold tabular-nums text-teal-300">
                 {fmtCost(agentFilter === 'all' ? ca.api_credit_covered_usd || 0 : data?.credit_summary?.cost_usd || 0, currency, fx)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-slate-400">独立 API 实付（不含赠金）</div>
+              <div className="text-[10px] text-slate-400">{tr('独立 API 实付（不含赠金）', 'API Cash (excl. credits)')}</div>
               <div className="mt-0.5 text-base font-bold tabular-nums text-amber-400">
                 {fmtCost(agentFilter === 'all' ? ca.api_actual_usd : data?.api_summary.cost_usd || 0, currency, fx)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-slate-400">对照：实际现金支出</div>
+              <div className="text-[10px] text-slate-400">{tr('对照：实际现金支出', 'Ref: Actual Cash Spend')}</div>
               <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
                 <span className="text-base font-bold text-violet-300">{fmtCost(ca.total_cash_usd, currency, fx)}</span>
                 {ca.overall_sub_roi_multiple !== null && (
@@ -292,7 +320,7 @@ export const CostBreakdownModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setActiveTab('api')}
-              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+              className={`rounded-lg px-3 py-1.5 font-semibold transition whitespace-nowrap ${
                 activeTab === 'api'
                   ? 'bg-amber-500/20 text-amber-400 ring-1 ring-amber-500/40'
                   : isDark
@@ -300,12 +328,12 @@ export const CostBreakdownModal: React.FC<Props> = ({
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              独立 API 实付（{data ? `${data.api_summary.tasks} 任务 · ${fmtCost(data.api_summary.cost_usd, currency, fx)}` : '...'}）
+              {tr('独立 API 实付', 'API Cash')}{isEn ? ' (' : '（'}{data ? `${fmtTaskCount(data.api_summary.tasks)} · ${fmtCost(data.api_summary.cost_usd, currency, fx)}` : '...'}{isEn ? ')' : '）'}
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('credit')}
-              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+              className={`rounded-lg px-3 py-1.5 font-semibold transition whitespace-nowrap ${
                 activeTab === 'credit'
                   ? 'bg-teal-500/20 text-teal-300 ring-1 ring-teal-500/40'
                   : isDark
@@ -313,12 +341,12 @@ export const CostBreakdownModal: React.FC<Props> = ({
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              订阅赠金抵扣（{data ? `${data.credit_summary?.tasks ?? 0} 任务 · ${fmtCost(data.credit_summary?.cost_usd ?? 0, currency, fx)}` : '...'}）
+              {tr('订阅赠金抵扣', 'Promo Credits')}{isEn ? ' (' : '（'}{data ? `${fmtTaskCount(data.credit_summary?.tasks ?? 0)} · ${fmtCost(data.credit_summary?.cost_usd ?? 0, currency, fx)}` : '...'}{isEn ? ')' : '）'}
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('subscription')}
-              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+              className={`rounded-lg px-3 py-1.5 font-semibold transition whitespace-nowrap ${
                 activeTab === 'subscription'
                   ? 'bg-violet-500/20 text-violet-300 ring-1 ring-violet-500/40'
                   : isDark
@@ -326,16 +354,18 @@ export const CostBreakdownModal: React.FC<Props> = ({
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              固定订阅分摊与包内等效（{data ? `${data.sub_summary.tasks} 任务 · 订阅 ${fmtCost(ca?.fixed_subscription_usd ?? 0, currency, fx)}` : '...'}）
+              {tr('固定订阅分摊与包内等效', 'Subscriptions & Equiv.')}{isEn ? ' (' : '（'}{data ? `${fmtTaskCount(data.sub_summary.tasks)} · ${tr('订阅', 'Sub')} ${fmtCost(ca?.fixed_subscription_usd ?? 0, currency, fx)}` : '...'}{isEn ? ')' : '）'}
             </button>
           </div>
-          {loading && <span className="text-[11px] text-slate-400">刷新中...</span>}
+          {loading && <span className="text-[11px] text-slate-400">{tr('刷新中...', 'Refreshing...')}</span>}
         </div>
 
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
           {loading && !data ? (
-            <div className="py-16 text-center text-xs text-slate-400">正在加载费用拆解明细...</div>
+            <div className="py-16 text-center text-xs text-slate-400">
+              {tr('正在加载费用拆解明细...', 'Loading cost breakdown...')}
+            </div>
           ) : (
             <>
               {/* Credit Pool Live Status Cards (on credit tab) */}
@@ -343,7 +373,7 @@ export const CostBreakdownModal: React.FC<Props> = ({
                 <div>
                   <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-teal-300">
                     <Gift className="h-3.5 w-3.5" />
-                    订阅附赠 API 赠金余额与到期测算
+                    {tr('订阅附赠 API 赠金余额与到期测算', 'Promo-Credit Pool Balances & Expiry Forecast')}
                   </div>
                   <div className="space-y-2.5">
                     {creditPools.map((pool) => (
@@ -352,19 +382,24 @@ export const CostBreakdownModal: React.FC<Props> = ({
                         className={`rounded-xl border p-3.5 text-xs ${isDark ? 'border-teal-500/30 bg-teal-950/20' : 'border-teal-200 bg-teal-50/50'}`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold">{pool.display_name}</span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold">{localizeAccountName(pool.display_name, pool.account_id, lang)}</span>
                             <span className="rounded bg-teal-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-teal-300">
-                              归属 {pool.source_subscription || '订阅赠金'}
+                              {tr('归属 {src}', 'From {src}', {
+                                src: localizeAccountName(pool.source_subscription || tr('订阅赠金', 'Promo Credit'), undefined, lang),
+                              })}
                             </span>
                             <span className="text-[11px] text-slate-400">
-                              有效期至 {pool.expires_at}（剩 {pool.days_remaining} 天）
+                              {tr('有效期至 {date}（剩 {days} 天）', 'Valid until {date} ({days}d left)', {
+                                date: pool.expires_at,
+                                days: pool.days_remaining,
+                              })}
                             </span>
                           </div>
                           <div className="tabular-nums font-bold text-teal-300">
-                            已用 {fmtCost(pool.used_usd, currency, fx)} / 总额 {fmtCost(pool.total_granted_usd, currency, fx)}
+                            {tr('已用', 'Used')} {fmtCost(pool.used_usd, currency, fx)} / {tr('总额', 'Total')} {fmtCost(pool.total_granted_usd, currency, fx)}
                             <span className="ml-1.5 text-emerald-400">
-                              （剩 {fmtCost(pool.remaining_usd, currency, fx)}）
+                              {tr('（剩 {rem}）', '({rem} left)', { rem: fmtCost(pool.remaining_usd, currency, fx) })}
                             </span>
                           </div>
                         </div>
@@ -373,24 +408,37 @@ export const CostBreakdownModal: React.FC<Props> = ({
                         </div>
                         <div className="mt-2 grid grid-cols-1 gap-2 text-[11px] text-slate-400 sm:grid-cols-3 tabular-nums">
                           <div>
-                            日均消耗：<strong className="text-slate-200">{fmtCost(pool.daily_burn_calendar_usd, currency, fx)}/日历天</strong>
-                            （活跃日 {fmtCost(pool.daily_burn_active_usd, currency, fx)}/天）
+                            {tr('日均消耗：', 'Daily burn: ')}
+                            <strong className="text-slate-200">
+                              {fmtCost(pool.daily_burn_calendar_usd, currency, fx)}{tr('/日历天', '/cal day')}
+                            </strong>
+                            {tr('（活跃日 {val}/天）', ' ({val}/active day)', { val: fmtCost(pool.daily_burn_active_usd, currency, fx) })}
                           </div>
                           <div>
-                            到期前预计：{pool.projected_overflow_before_expiry_usd > 0 ? (
+                            {tr('到期前预计：', 'Pre-expiry est.: ')}
+                            {pool.projected_overflow_before_expiry_usd > 0 ? (
                               <strong className="text-amber-400">
-                                将超额 {fmtCost(pool.projected_overflow_before_expiry_usd, currency, fx)} 转独立支出
+                                {tr('将超额 {val} 转独立支出', '{val} overflow to API cash', {
+                                  val: fmtCost(pool.projected_overflow_before_expiry_usd, currency, fx),
+                                })}
                               </strong>
                             ) : (
                               <strong className="text-emerald-400">
-                                预计尚余 {fmtCost(pool.projected_unused_at_expiry_usd, currency, fx)}（期内零独立支出）
+                                {tr('预计尚余 {val}（期内零独立支出）', '{val} unused ({zero} cash overflow)', {
+                                  val: fmtCost(pool.projected_unused_at_expiry_usd, currency, fx),
+                                  zero: zeroCash,
+                                })}
                               </strong>
                             )}
                           </div>
                           <div>
-                            {pool.expires_at ? `${pool.expires_at} 赠金到期后：` : '赠金到期后：'}
+                            {pool.expires_at
+                              ? tr('{date} 赠金到期后：', 'After {date} expiry: ', { date: pool.expires_at })
+                              : tr('赠金到期后：', 'After expiry: ')}
                             <strong className="text-amber-300">
-                              按现强度预计新增 {fmtCost(pool.post_expiry_monthly_est_usd, currency, fx)}/月 独立 API 现金
+                              {tr('按现强度预计新增 {val}/月 独立 API 现金', '~{val}/mo new API cash at current pace', {
+                                val: fmtCost(pool.post_expiry_monthly_est_usd, currency, fx),
+                              })}
                             </strong>
                           </div>
                         </div>
@@ -401,7 +449,7 @@ export const CostBreakdownModal: React.FC<Props> = ({
                                 key={g.grant_id}
                                 className={`rounded border px-2 py-0.5 ${isDark ? 'border-slate-700 bg-slate-900/70' : 'border-slate-200 bg-white'}`}
                               >
-                                {g.label}（{g.start}~{g.end}）：已用 ${g.used_usd.toFixed(2)} / ${g.amount_usd.toFixed(2)} · 剩 ${g.remaining_usd.toFixed(2)}
+                                {g.label}{isEn ? ' (' : '（'}{g.start}~{g.end}{isEn ? '): ' : '）：'}{tr('已用', 'Used')} ${g.used_usd.toFixed(2)} / ${g.amount_usd.toFixed(2)} · {tr('剩', 'Left')} ${g.remaining_usd.toFixed(2)}
                               </span>
                             ))}
                           </div>
@@ -417,7 +465,9 @@ export const CostBreakdownModal: React.FC<Props> = ({
                 <div>
                   <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-violet-300">
                     <Layers className="h-3.5 w-3.5" />
-                    本期固定订阅分摊清单（共 {fmtCost(ca?.fixed_subscription_usd ?? 0, currency, fx)}）
+                    {tr('本期固定订阅分摊清单（共 {val}）', 'Fixed Subscription Allocation ({val} total)', {
+                      val: fmtCost(ca?.fixed_subscription_usd ?? 0, currency, fx),
+                    })}
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                     {activeSubs.map((s) => (
@@ -426,7 +476,7 @@ export const CostBreakdownModal: React.FC<Props> = ({
                         className={`rounded-lg border p-3 text-xs ${isDark ? 'border-slate-800 bg-slate-950/70' : 'border-slate-200 bg-slate-50'}`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold">{s.display_name}</span>
+                          <span className="font-semibold">{localizeAccountName(s.display_name, s.account_id, lang)}</span>
                           {s.roi_multiple !== null && (
                             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
                               {s.roi_multiple}x
@@ -435,19 +485,25 @@ export const CostBreakdownModal: React.FC<Props> = ({
                         </div>
                         <div className="mt-1.5 flex items-baseline justify-between tabular-nums">
                           <span className="font-bold text-violet-300">
-                            订阅 {fmtCost(s.period_fixed_usd, currency, fx)}
+                            {tr('订阅', 'Sub')} {fmtCost(s.period_fixed_usd, currency, fx)}
                           </span>
                           <span className="text-[11px] text-sky-400">
-                            等效 {fmtCost(s.period_shadow_usd, currency, fx)}
+                            {tr('等效', 'Equiv.')} {fmtCost(s.period_shadow_usd, currency, fx)}
                           </span>
                         </div>
                         <div className="mt-1 text-[10px] text-slate-400">
                           {s.fee_configured
-                            ? `月费 ${fmtNativeMoney(s.monthly_fee, s.fee_currency)} · 覆盖 ${s.active_overlap_days} 天 · ${fmtTokens(s.period_tokens)}`
-                            : `月费待补录 · 本期消耗 ${fmtTokens(s.period_tokens)}`}
+                            ? tr('月费 {fee} · 覆盖 {days} 天 · {tok}', '{fee}/mo · {days}d overlap · {tok}', {
+                                fee: fmtNativeMoney(s.monthly_fee, s.fee_currency),
+                                days: s.active_overlap_days,
+                                tok: fmtTokens(s.period_tokens),
+                              })
+                            : tr('月费待补录 · 本期消耗 {tok}', 'Fee unset · {tok} used', {
+                                tok: fmtTokens(s.period_tokens),
+                              })}
                           {(s.period_credit_covered_usd || 0) > 0 && (
                             <span className="ml-1 text-teal-300">
-                              · 含赠金 {fmtCost(s.period_credit_covered_usd || 0, currency, fx)}
+                              · {tr('含赠金', 'incl. credit')} {fmtCost(s.period_credit_covered_usd || 0, currency, fx)}
                             </span>
                           )}
                         </div>
@@ -462,34 +518,50 @@ export const CostBreakdownModal: React.FC<Props> = ({
                 <div className="mb-2 flex items-center justify-between text-xs">
                   <span className={`font-semibold ${accentText}`}>
                     {activeTab === 'api'
-                      ? `一、独立 API 实付模型与渠道（共 ${models.length} 项 · ${sideSum?.requests ?? 0} 轮 · ${fmtTokens(sideSum?.total_tokens ?? 0)}）`
+                      ? tr(
+                          '一、独立 API 实付模型与渠道（共 {n} 项 · {req} 轮 · {tok}）',
+                          '1. API Cash by Model & Channel ({n} items · {req} req · {tok})',
+                          { n: models.length, req: sideSum?.requests ?? 0, tok: fmtTokens(sideSum?.total_tokens ?? 0) }
+                        )
                       : activeTab === 'credit'
-                      ? `一、订阅赠金抵扣的模型分布（共 ${models.length} 项 · ${sideSum?.requests ?? 0} 轮 · ${fmtTokens(sideSum?.total_tokens ?? 0)}）`
-                      : `一、订阅包内直接消耗模型分布（共 ${models.length} 项 · ${sideSum?.requests ?? 0} 轮 · ${fmtTokens(sideSum?.total_tokens ?? 0)}）`}
+                      ? tr(
+                          '一、订阅赠金抵扣的模型分布（共 {n} 项 · {req} 轮 · {tok}）',
+                          '1. Promo Credits by Model ({n} items · {req} req · {tok})',
+                          { n: models.length, req: sideSum?.requests ?? 0, tok: fmtTokens(sideSum?.total_tokens ?? 0) }
+                        )
+                      : tr(
+                          '一、订阅包内直接消耗模型分布（共 {n} 项 · {req} 轮 · {tok}）',
+                          '1. Subscription Direct Usage by Model ({n} items · {req} req · {tok})',
+                          { n: models.length, req: sideSum?.requests ?? 0, tok: fmtTokens(sideSum?.total_tokens ?? 0) }
+                        )}
                   </span>
                 </div>
                 {models.length === 0 ? (
                   <div className={`rounded-xl border py-8 text-center text-xs ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
                     {activeTab === 'api'
-                      ? '所选时段与筛选条件下无独立 API 现金支出'
+                      ? tr('所选时段与筛选条件下无独立 API 现金支出', 'No API cash spend for the selected period and filters.')
                       : activeTab === 'credit'
-                      ? '所选时段与筛选条件下无订阅赠金抵扣记录'
-                      : '所选时段与筛选条件下无订阅包内消耗'}
+                      ? tr('所选时段与筛选条件下无订阅赠金抵扣记录', 'No promo-credit usage for the selected period and filters.')
+                      : tr('所选时段与筛选条件下无订阅包内消耗', 'No subscription usage for the selected period and filters.')}
                   </div>
                 ) : (
                   <div className={`overflow-hidden rounded-xl border ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs tabular-nums">
-                        <thead className={`border-b ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
+                        <thead className={`border-b whitespace-nowrap ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
                           <tr>
-                            <th className="py-2 pl-3 pr-2">模型</th>
-                            <th className="py-2 px-2">助手 / 角色</th>
-                            <th className="py-2 px-2">计费渠道</th>
-                            <th className="py-2 px-2 text-right">任务 / 轮次</th>
-                            <th className="py-2 px-2 text-right">总 Token</th>
-                            <th className="py-2 px-2 text-right">缓存命中</th>
+                            <th className="py-2 pl-3 pr-2">{tr('模型', 'Model')}</th>
+                            <th className="py-2 px-2">{tr('助手 / 角色', 'Agent / Role')}</th>
+                            <th className="py-2 px-2">{tr('计费渠道', 'Billing Account')}</th>
+                            <th className="py-2 px-2 text-right">{tr('任务 / 轮次', 'Tasks / Req')}</th>
+                            <th className="py-2 px-2 text-right">{tr('总 Token', 'Total Tokens')}</th>
+                            <th className="py-2 px-2 text-right">{tr('缓存命中', 'Cache Hit')}</th>
                             <th className="py-2 pl-2 pr-3 text-right">
-                              {activeTab === 'api' ? '独立 API 实付' : activeTab === 'credit' ? '赠金抵扣额度' : '等效 API / 占比'}
+                              {activeTab === 'api'
+                                ? tr('独立 API 实付', 'API Cash')
+                                : activeTab === 'credit'
+                                ? tr('赠金抵扣额度', 'Credits Used')
+                                : tr('等效 API / 占比', 'Equiv. / Share')}
                             </th>
                           </tr>
                         </thead>
@@ -505,7 +577,9 @@ export const CostBreakdownModal: React.FC<Props> = ({
                                   </span>
                                 )}
                               </td>
-                              <td className="py-2 px-2 text-[11px] text-slate-400">{m.account_name}</td>
+                              <td className="py-2 px-2 text-[11px] text-slate-400">
+                                {localizeAccountName(m.account_name, m.account_id, lang)}
+                              </td>
                               <td className="py-2 px-2 text-right text-slate-300">
                                 {m.tasks} / {m.requests}
                               </td>
@@ -539,29 +613,45 @@ export const CostBreakdownModal: React.FC<Props> = ({
                 <div className="mb-2 flex items-center justify-between text-xs">
                   <span className="font-semibold text-slate-300">
                     {activeTab === 'api'
-                      ? `二、独立 API 实付任务（按实付降序 · 前 ${tasks.length} 条，点击展开逐轮明细）`
+                      ? tr(
+                          '二、独立 API 实付任务（按实付降序 · 前 {n} 条，点击展开逐轮明细）',
+                          '2. Top API Cash Tasks (Top {n}, click for turn details)',
+                          { n: tasks.length }
+                        )
                       : activeTab === 'credit'
-                      ? `二、走订阅赠金抵扣的任务（按抵扣额降序 · 前 ${tasks.length} 条，点击展开逐轮明细）`
-                      : `二、订阅包内高消耗任务（按等效 API 价值降序 · 前 ${tasks.length} 条，点击展开逐轮明细）`}
+                      ? tr(
+                          '二、走订阅赠金抵扣的任务（按抵扣额降序 · 前 {n} 条，点击展开逐轮明细）',
+                          '2. Top Promo-Credit Tasks (Top {n}, click for turn details)',
+                          { n: tasks.length }
+                        )
+                      : tr(
+                          '二、订阅包内高消耗任务（按等效 API 价值降序 · 前 {n} 条，点击展开逐轮明细）',
+                          '2. Top Subscription Tasks by Equiv. Value (Top {n}, click for turn details)',
+                          { n: tasks.length }
+                        )}
                   </span>
                 </div>
                 {tasks.length === 0 ? (
                   <div className={`rounded-xl border py-8 text-center text-xs ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
-                    无匹配任务记录
+                    {tr('无匹配任务记录', 'No matching tasks')}
                   </div>
                 ) : (
                   <div className={`overflow-hidden rounded-xl border ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs tabular-nums">
-                        <thead className={`border-b ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
+                        <thead className={`border-b whitespace-nowrap ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
                           <tr>
-                            <th className="py-2 pl-3 pr-2">任务名称 / 项目</th>
-                            <th className="py-2 px-2">助手 / 角色</th>
-                            <th className="py-2 px-2">所用模型</th>
-                            <th className="py-2 px-2 text-right">轮次 / Token</th>
-                            <th className="py-2 px-2 text-right">最近活跃</th>
+                            <th className="py-2 pl-3 pr-2">{tr('任务名称 / 项目', 'Task / Project')}</th>
+                            <th className="py-2 px-2">{tr('助手 / 角色', 'Agent / Role')}</th>
+                            <th className="py-2 px-2">{tr('所用模型', 'Models')}</th>
+                            <th className="py-2 px-2 text-right">{tr('轮次 / Token', 'Req / Tokens')}</th>
+                            <th className="py-2 px-2 text-right">{tr('最近活跃', 'Last Active')}</th>
                             <th className="py-2 pl-2 pr-3 text-right">
-                              {activeTab === 'api' ? '独立 API 实付' : activeTab === 'credit' ? '赠金抵扣' : '等效 API'}
+                              {activeTab === 'api'
+                                ? tr('独立 API 实付', 'API Cash')
+                                : activeTab === 'credit'
+                                ? tr('赠金抵扣', 'Credits')
+                                : tr('等效 API', 'Equiv. API')}
                             </th>
                           </tr>
                         </thead>
@@ -582,7 +672,9 @@ export const CostBreakdownModal: React.FC<Props> = ({
                                   </span>
                                   <ExternalLink className="h-3 w-3 shrink-0 text-slate-500" />
                                 </div>
-                                <div className="truncate text-[10px] text-slate-500">{t.project_name}</div>
+                                <div className="truncate text-[10px] text-slate-500">
+                                  {localizeProjectName(t.project_name, lang)}
+                                </div>
                               </td>
                               <td className="whitespace-nowrap py-2 px-2">
                                 <div className="font-medium">{agentLabel(t.agent_group)}</div>
@@ -603,7 +695,7 @@ export const CostBreakdownModal: React.FC<Props> = ({
                                 </div>
                               </td>
                               <td className="whitespace-nowrap py-2 px-2 text-right">
-                                <div>{t.requests} 轮</div>
+                                <div>{tr('{n} 轮', '{n} req', { n: t.requests })}</div>
                                 <div className="text-[10px] text-slate-400">{fmtTokens(t.total_tokens)}</div>
                               </td>
                               <td className="whitespace-nowrap py-2 px-2 text-right text-[11px] text-slate-400">

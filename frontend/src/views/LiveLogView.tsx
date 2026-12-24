@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Pause, Play } from 'lucide-react';
 import { apiGet, isAbortError } from '../api';
 import { agentLabel, categoryLabel, fmtCost, fmtDateTime, fmtDuration, fmtTokens } from '../format';
+import { useI18n } from '../i18n';
 import { LiveEventItem } from '../types';
 
 interface Props {
@@ -13,6 +14,7 @@ interface Props {
 }
 
 export const LiveLogView: React.FC<Props> = ({ refreshSeq, currency, fx, isDark, onSelectTask }) => {
+  const { tr } = useI18n();
   const [events, setEvents] = useState<LiveEventItem[]>([]);
   const [paused, setPaused] = useState(false);
   const [agent, setAgent] = useState('all');
@@ -45,9 +47,9 @@ export const LiveLogView: React.FC<Props> = ({ refreshSeq, currency, fx, isDark,
     <div className="space-y-4">
       <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-semibold">实时调用流水</span>
+          <span className="text-sm font-semibold">{tr('实时调用流水', 'Live Event Stream')}</span>
           <select value={agent} onChange={(e) => setAgent(e.target.value)} className={selCls}>
-            <option value="all">全部助手</option>
+            <option value="all">{tr('全部助手', 'All Agents')}</option>
             <option value="codex">Codex</option>
             <option value="antigravity">Antigravity</option>
             <option value="kimi">Kimi</option>
@@ -55,44 +57,44 @@ export const LiveLogView: React.FC<Props> = ({ refreshSeq, currency, fx, isDark,
             <option value="claude">Claude Code</option>
           </select>
           <select value={category} onChange={(e) => setCategory(e.target.value)} className={selCls}>
-            <option value="all">全部调用类别</option>
-            <option value="conversation">主对话</option>
-            <option value="subagent">子任务</option>
-            <option value="compaction">上下文压缩</option>
-            <option value="automation">后台巡检</option>
-            <option value="auxiliary">系统辅助</option>
+            <option value="all">{tr('全部调用类别', 'All Categories')}</option>
+            <option value="conversation">{tr('主对话', 'Conversation')}</option>
+            <option value="subagent">{tr('子任务', 'Subagent')}</option>
+            <option value="compaction">{tr('上下文压缩', 'Compaction')}</option>
+            <option value="automation">{tr('后台巡检', 'Automation')}</option>
+            <option value="auxiliary">{tr('系统辅助', 'Auxiliary')}</option>
           </select>
         </div>
 
         <button
           type="button"
           onClick={() => setPaused((v) => !v)}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
             paused ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-400'
           }`}
         >
           {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-          {paused ? '已暂停更新' : '实时更新中'}
+          {paused ? tr('已暂停更新', 'Paused') : tr('实时更新中', 'Live')}
         </button>
       </div>
 
       <div className={`overflow-hidden rounded-xl border ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs tabular-nums">
-            <thead className={`border-b ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
+            <thead className={`border-b whitespace-nowrap ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
               <tr>
-                <th className="py-2.5 pl-4 pr-2">时间</th>
-                <th className="py-2.5 px-2">助手 / 角色</th>
-                <th className="py-2.5 px-2">任务</th>
-                <th className="py-2.5 px-2">模型 / 档位</th>
-                <th className="py-2.5 px-2">类别</th>
-                <th className="py-2.5 px-2 text-right">新输入</th>
-                <th className="py-2.5 px-2 text-right">缓存读</th>
-                <th className="py-2.5 px-2 text-right">输出(思考)</th>
-                <th className="py-2.5 px-2 text-right">缓存命中率</th>
-                <th className="py-2.5 px-2 text-right">耗时 / 生成速度</th>
-                <th className="py-2.5 px-2">工具 / 状态</th>
-                <th className="py-2.5 pl-2 pr-4 text-right">费用</th>
+                <th className="py-2.5 pl-4 pr-2">{tr('时间', 'Time')}</th>
+                <th className="py-2.5 px-2">{tr('助手 / 角色', 'Agent / Role')}</th>
+                <th className="py-2.5 px-2">{tr('任务', 'Task')}</th>
+                <th className="py-2.5 px-2">{tr('模型 / 档位', 'Model / Effort')}</th>
+                <th className="py-2.5 px-2">{tr('类别', 'Category')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('新输入', 'Input')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('缓存读', 'Cache Read')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('输出(思考)', 'Output (Think)')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('缓存命中率', 'Cache Hit')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('耗时 / 生成速度', 'Latency / TPS')}</th>
+                <th className="py-2.5 px-2">{tr('工具 / 状态', 'Tools / Status')}</th>
+                <th className="py-2.5 pl-2 pr-4 text-right">{tr('费用', 'Cost')}</th>
               </tr>
             </thead>
             <tbody className={`divide-y ${isDark ? 'divide-slate-800/60' : 'divide-slate-100'}`}>
@@ -128,7 +130,7 @@ export const LiveLogView: React.FC<Props> = ({ refreshSeq, currency, fx, isDark,
                   <td className="py-2 px-2 text-right">{e.cache_hit_rate}%</td>
                   <td
                     className="py-2 px-2 text-right whitespace-nowrap text-slate-400"
-                    title={e.duration_quality === 'estimated' ? '估算耗时' : undefined}
+                    title={e.duration_quality === 'estimated' ? tr('估算耗时', 'Estimated latency') : undefined}
                   >
                     {e.duration_quality === 'estimated' && e.duration_ms ? '~' : ''}
                     {fmtDuration(e.duration_ms)}
@@ -138,21 +140,23 @@ export const LiveLogView: React.FC<Props> = ({ refreshSeq, currency, fx, isDark,
                     {e.tool_names.length > 0
                       ? e.tool_names.slice(0, 2).join(', ')
                       : e.status === 'error'
-                      ? '失败'
+                      ? tr('失败', 'Error')
                       : e.status === 'aborted'
-                      ? '已中断'
+                      ? tr('已中断', 'Aborted')
                       : e.stop_reason === 'stop' || e.stop_reason === 'end_turn' || e.status === 'ok'
-                      ? '正常完成'
+                      ? tr('正常完成', 'Completed')
                       : e.stop_reason === 'tool_calls' || e.stop_reason === 'tool_use'
-                      ? '调用工具'
+                      ? tr('调用工具', 'Tool call')
                       : e.stop_reason === 'length' || e.stop_reason === 'max_tokens'
-                      ? '达到长度上限'
+                      ? tr('达到长度上限', 'Max tokens')
                       : e.stop_reason || e.status}
                   </td>
                   <td className={`py-2 pl-2 pr-4 text-right whitespace-nowrap ${e.pricing_tier === 'subscription_equiv' ? 'text-sky-400' : 'text-amber-400'}`}>
                     {e.pricing_tier === 'subscription_equiv' ? '~' : ''}
                     {fmtCost(e.cost_usd, currency, fx)}
-                    {e.pricing_tier === 'off_peak' && <span className="ml-1 text-[9px] text-emerald-400">错峰</span>}
+                    {e.pricing_tier === 'off_peak' && (
+                      <span className="ml-1 text-[9px] text-emerald-400">{tr('错峰', 'Off-peak')}</span>
+                    )}
                   </td>
                 </tr>
               ))}

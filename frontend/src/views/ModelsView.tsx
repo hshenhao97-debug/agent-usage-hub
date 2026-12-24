@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { apiGet, isAbortError } from '../api';
 import { agentLabel, fmtCost, fmtDateTime, fmtDuration, fmtTokens } from '../format';
+import { useI18n } from '../i18n';
 import { ModelItem } from '../types';
 
 interface Props {
@@ -32,10 +33,12 @@ export const ModelsView: React.FC<Props> = ({
   isDark,
   onSelectTask,
 }) => {
+  const { isEn, tr } = useI18n();
   const [models, setModels] = useState<ModelItem[]>([]);
   const [expanded, setExpanded] = useState<string | null>(selectedModelInitial || null);
   const [detail, setDetail] = useState<ModelDetail | null>(null);
   const [agentFilter, setAgentFilter] = useState('all');
+  const zeroCash = currency === 'CNY' ? '¥0' : '$0';
 
   useEffect(() => {
     if (selectedModelInitial) setExpanded(selectedModelInitial);
@@ -84,10 +87,16 @@ export const ModelsView: React.FC<Props> = ({
     <div className="space-y-4">
       <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
-          <span>各模型用量汇总（点击任意模型查看分布与关联任务）</span>
+          <span>
+            {tr(
+              '各模型用量汇总（点击任意模型查看分布与关联任务）',
+              'Usage by model (click a row for breakdown & tasks)'
+            )}
+          </span>
           <span className="text-[11px] text-slate-500">
-            <span className="text-amber-400">橙</span>=API实付 · <span className="text-teal-300">青</span>=赠金抵扣 ·{' '}
-            <span className="text-sky-400">蓝(~)</span>=订阅折算
+            <span className="text-amber-400">{tr('橙', 'Amber')}</span>={tr('API实付', 'API cash')} ·{' '}
+            <span className="text-teal-300">{tr('青', 'Teal')}</span>={tr('赠金抵扣', 'Promo credit')} ·{' '}
+            <span className="text-sky-400">{tr('蓝(~)', 'Sky(~)')}</span>={tr('订阅折算', 'Sub equiv.')}
           </span>
         </div>
         <select
@@ -95,7 +104,7 @@ export const ModelsView: React.FC<Props> = ({
           onChange={(e) => setAgentFilter(e.target.value)}
           className={`rounded-lg border px-2.5 py-1.5 text-xs ${isDark ? 'border-slate-700 bg-slate-950' : 'border-slate-300 bg-white'}`}
         >
-          <option value="all">全部助手</option>
+          <option value="all">{tr('全部助手', 'All Agents')}</option>
           <option value="codex">Codex</option>
           <option value="antigravity">Antigravity</option>
           <option value="kimi">Kimi</option>
@@ -107,24 +116,24 @@ export const ModelsView: React.FC<Props> = ({
       <div className={`overflow-hidden rounded-xl border ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs tabular-nums">
-            <thead className={`border-b ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
+            <thead className={`border-b whitespace-nowrap ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
               <tr>
-                <th className="py-2.5 pl-4 pr-3">模型</th>
-                <th className="py-2.5 px-2">使用助手</th>
-                <th className="py-2.5 px-2 text-right">占比</th>
-                <th className="py-2.5 px-2 text-right">总 Token</th>
-                <th className="py-2.5 px-2 text-right">新输入 / 缓存 / 输出(思考)</th>
-                <th className="py-2.5 px-2 text-right">缓存命中率</th>
-                <th className="py-2.5 px-2 text-right">平均耗时 / 速度</th>
-                <th className="py-2.5 px-2 text-right">任务 / 请求</th>
-                <th className="py-2.5 pl-2 pr-4 text-right">费用（实付 / 等效）</th>
+                <th className="py-2.5 pl-4 pr-3">{tr('模型', 'Model')}</th>
+                <th className="py-2.5 px-2">{tr('使用助手', 'Agents')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('占比', 'Share')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('总 Token', 'Total Tokens')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('新输入 / 缓存 / 输出(思考)', 'Input / Cache / Output (Think)')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('缓存命中率', 'Cache Hit')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('平均耗时 / 速度', 'Latency / Speed')}</th>
+                <th className="py-2.5 px-2 text-right">{tr('任务 / 请求', 'Tasks / Req')}</th>
+                <th className="py-2.5 pl-2 pr-4 text-right">{tr('费用（实付 / 等效）', 'Cost (Cash / Equiv.)')}</th>
               </tr>
             </thead>
             <tbody className={`divide-y ${isDark ? 'divide-slate-800/70' : 'divide-slate-100'}`}>
               {models.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-14 text-center text-slate-500">
-                    所选时间范围暂无模型调用记录
+                    {tr('所选时间范围暂无模型调用记录', 'No model usage in the selected date range')}
                   </td>
                 </tr>
               ) : (
@@ -150,7 +159,9 @@ export const ModelsView: React.FC<Props> = ({
                             <span>{m.model}</span>
                           </div>
                           {m.efforts.length > 0 && (
-                            <div className="pl-5 text-[10px] font-sans text-violet-400">档位: {m.efforts.join(' / ')}</div>
+                            <div className="pl-5 text-[10px] font-sans text-violet-400">
+                              {tr('档位', 'Effort')}: {m.efforts.join(' / ')}
+                            </div>
                           )}
                         </td>
                         <td className="py-2.5 px-2">
@@ -180,21 +191,33 @@ export const ModelsView: React.FC<Props> = ({
                         </td>
                         <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
                           {m.billing_type === 'api' ? (
-                            <span className="text-amber-400" title="独立 API 实付">
+                            <span className="text-amber-400" title={tr('独立 API 实付', 'API cash spend')}>
                               {fmtCost(m.api_cost_usd ?? m.cost_usd, currency, fx)}
                             </span>
                           ) : m.billing_type === 'credit' ? (
-                            <span className="text-teal-300" title="订阅赠金池抵扣（独立实付 ¥0）">
-                              赠 {fmtCost(m.credit_covered_usd ?? m.cost_usd, currency, fx)}
+                            <span
+                              className="text-teal-300"
+                              title={tr('订阅赠金池抵扣（独立实付 ¥0）', 'Covered by promo credit ({zero} cash)', {
+                                zero: zeroCash,
+                              })}
+                            >
+                              {tr('赠', 'Cr.')} {fmtCost(m.credit_covered_usd ?? m.cost_usd, currency, fx)}
                             </span>
                           ) : m.billing_type === 'mixed' ? (
-                            <span title="橙=独立API实付 / 青=订阅赠金抵扣 / 蓝=订阅包月等效">
+                            <span
+                              title={tr(
+                                '橙=独立API实付 / 青=订阅赠金抵扣 / 蓝=订阅包月等效',
+                                'Amber=API cash / Teal=Promo credit / Sky=Sub equiv.'
+                              )}
+                            >
                               {(m.api_cost_usd ?? 0) > 0 && (
                                 <span className="text-amber-400">{fmtCost(m.api_cost_usd ?? 0, currency, fx)}</span>
                               )}
                               {(m.credit_covered_usd ?? 0) > 0 && (
                                 <span className={(m.api_cost_usd ?? 0) > 0 ? 'ml-0.5 text-teal-300' : 'text-teal-300'}>
-                                  {(m.api_cost_usd ?? 0) > 0 ? '+' : ''}赠{fmtCost(m.credit_covered_usd ?? 0, currency, fx)}
+                                  {(m.api_cost_usd ?? 0) > 0 ? '+' : ''}
+                                  {tr('赠', 'Cr.')}
+                                  {fmtCost(m.credit_covered_usd ?? 0, currency, fx)}
                                 </span>
                               )}
                               {(m.sub_equiv_usd ?? 0) > 0 && (
@@ -204,7 +227,7 @@ export const ModelsView: React.FC<Props> = ({
                               )}
                             </span>
                           ) : (
-                            <span className="text-sky-400" title="订阅包内等效 API 价值">
+                            <span className="text-sky-400" title={tr('订阅包内等效 API 价值', 'Subscription equivalent API value')}>
                               ~{fmtCost(m.cost_usd, currency, fx)}
                             </span>
                           )}
@@ -216,24 +239,32 @@ export const ModelsView: React.FC<Props> = ({
                           <td colSpan={9} className={`p-4 ${isDark ? 'bg-slate-950/70' : 'bg-slate-50'}`}>
                             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
                               <div className={`rounded-lg border p-3 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
-                                <h4 className="mb-2 text-xs font-semibold text-slate-400">各助手调用分布</h4>
+                                <h4 className="mb-2 text-xs font-semibold text-slate-400">
+                                  {tr('各助手调用分布', 'Breakdown by Agent')}
+                                </h4>
                                 <div className="space-y-2">
                                   {detail.by_agent.map((ba) => (
                                     <div key={ba.agent_id} className="flex items-center justify-between text-xs">
                                       <span className="font-medium">{agentLabel(ba.agent_id)}</span>
                                       <span className="text-slate-400">
-                                        {fmtTokens(ba.total_tokens)} · {ba.tasks}任务 · 命中{ba.cache_hit_rate}%
+                                        {fmtTokens(ba.total_tokens)} ·{' '}
+                                        {isEn && ba.tasks === 1
+                                          ? '1 task'
+                                          : tr('{n}任务', '{n} tasks', { n: ba.tasks })}{' '}
+                                        · {tr('命中{pct}%', '{pct}% hit', { pct: ba.cache_hit_rate })}
                                       </span>
                                     </div>
                                   ))}
                                 </div>
                                 {detail.by_effort.length > 0 && (
                                   <div className="mt-3 border-t border-slate-800 pt-2">
-                                    <h5 className="mb-1.5 text-[11px] text-slate-500">推理强度分布</h5>
+                                    <h5 className="mb-1.5 text-[11px] text-slate-500">
+                                      {tr('推理强度分布', 'Reasoning Effort')}
+                                    </h5>
                                     <div className="flex flex-wrap gap-1.5">
                                       {detail.by_effort.map((ef) => (
                                         <span key={ef.effort} className="rounded bg-violet-500/15 px-2 py-0.5 text-[10px] text-violet-300">
-                                          {ef.effort}: {fmtTokens(ef.total_tokens)} ({ef.requests}次)
+                                          {ef.effort}: {fmtTokens(ef.total_tokens)} ({tr('{n}次', '{n} req', { n: ef.requests })})
                                         </span>
                                       ))}
                                     </div>
@@ -242,7 +273,9 @@ export const ModelsView: React.FC<Props> = ({
                               </div>
 
                               <div className={`rounded-lg border p-3 lg:col-span-2 ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}>
-                                <h4 className="mb-2 text-xs font-semibold text-slate-400">调用过 {m.model} 的任务明细</h4>
+                                <h4 className="mb-2 text-xs font-semibold text-slate-400">
+                                  {tr('调用过 {model} 的任务明细', 'Tasks Using {model}', { model: m.model })}
+                                </h4>
                                 <div className="max-h-64 space-y-1.5 overflow-y-auto">
                                   {detail.tasks.map((t) => (
                                     <button

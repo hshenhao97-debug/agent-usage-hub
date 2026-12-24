@@ -502,7 +502,8 @@ def run_audit(base_url: str, out_dir: Path) -> None:
                 "response",
                 lambda resp: http_errors.append(f"[{name}] {resp.status} {resp.url}") if resp.status >= 400 else None,
             )
-            page.goto(base_url, wait_until="domcontentloaded", timeout=30000)
+            zh_url = f"{base_url}{'&' if '?' in base_url else '?'}lang=zh"
+            page.goto(zh_url, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_selector("header, nav", timeout=15000)
             page.wait_for_timeout(800)
 
